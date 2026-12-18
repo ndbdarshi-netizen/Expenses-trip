@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trip Expense &amp; Settlement Sheet</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Load SheetJS (XLSX) for real Excel (.xlsx) workbook export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <!-- Load Inter font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    /* Tabular numbers for clean financial column alignment */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Custom subtle scrollbar for wide tables on mobile */
+    .table-scroll::-webkit-scrollbar {
+      height: 8px;
+      width: 8px;
+    }
+    .table-scroll::-webkit-scrollbar-track {
+      background: #f1f5f9;
+      border-radius: 9999px;
+    }
+    .table-scroll::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    .table-scroll::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen antialiased selection:bg-emerald-100 selection:text-emerald-900">
+  <!-- Main App Container -->
+  <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8">
+
+    <!-- Top Header & Actions -->
+    <header class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 sm:p-6 mb-6">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 mb-2">
+            <span>Read-Only Sheet · Settlement View</span>
+          </div>
+          <h1 class="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 tracking-tight">
+            Trip Expense &amp; Settlement Sheet
+          </h1>
+          <p class="text-xs sm:text-sm text-slate-500 mt-1">
+            Locked read-only view of trip expenses, person-wise payments, split settlement, and budget comparison. Export anytime to Excel (<code class="text-slate-700 font-medium">.xlsx</code>) or CSV.
+          </p>
+        </div>
+
+        <!-- Export Buttons -->
+        <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+          <button id="btnExportCsv" type="button" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-700 border border-slate-300 shadow-2xs transition cursor-pointer">
+            <svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+            </svg>
+            <span>Export CSV</span>
+          </button>
+
+          <button id="btnExportXlsx" type="button" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white shadow-sm transition cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+            </svg>
+            <span>Download Excel (.xlsx)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- View Mode Switcher Tabs -->
+      <div class="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-2" role="tablist" aria-label="Sheet Views">
+        <button id="tabExpenses" type="button" role="tab" aria-selected="true" class="px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 text-white shadow-2xs transition cursor-pointer">
+          Expenses &amp; Settlement
+        </button>
+        <button id="tabBudget" type="button" role="tab" aria-selected="false" class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer">
+          Budget Sheet
+        </button>
+      </div>
+
+      <!-- Status / Notification Banner (avoids alert()) -->
+      <div id="statusBanner" class="mt-4 px-4 py-2.5 rounded-xl text-sm font-medium border flex items-center justify-between bg-emerald-50 text-emerald-800 border-emerald-200">
+        <span id="statusText">Added Boat ride (3,000) paid by Nilu and recalculated all totals and settlements.</span>
+        <button id="btnDismissStatus" type="button" class="text-xs underline ml-4 cursor-pointer">Dismiss</button>
+      </div>
+    </header>
+
+    <!-- Summary Cards Row -->
+    <section aria-label="Expense Summary" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Grand Total Paid</p>
+        <p id="cardGrandTotal" class="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">110,456</p>
+        <p id="cardSheetCheck" class="text-xs text-emerald-700 mt-1.5 font-medium">Current computed total: 110,456</p>
+      </div>
+
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Nilu Total Paid</p>
+        <p id="cardNiluTotal" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">53,923</p>
+        <p id="cardNiluCount" class="text-xs text-slate-500 mt-1.5">9 recorded items</p>
+      </div>
+
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Tikka Total Paid</p>
+        <p id="cardTikkaTotal" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">47,533</p>
+        <p id="cardTikkaCount" class="text-xs text-slate-500 mt-1.5">11 recorded items</p>
+      </div>
+
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Upul &amp; Isuru Paid</p>
+        <p id="cardUpulIsuruTotal" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">9,000</p>
+        <p id="cardUpulIsuruSub" class="text-xs text-slate-500 mt-1.5">Upul: 8,000 · Isuru: 1,000</p>
+      </div>
+    </section>
+
+    <!-- Main Spreadsheet Table Card (Read-Only) -->
+    <section aria-label="Itemized Expense Table" class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden mb-6">
+      <div class="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-slate-50/70">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold text-slate-900">Itemized Expenses</h2>
+          <p class="text-xs text-slate-500">All amounts and descriptions are locked in read-only mode.</p>
+        </div>
+        <div class="text-xs text-slate-500 flex items-center gap-3">
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-700 font-medium">
+            <svg class="w-3.5 h-3.5 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+            </svg>
+            Read-Only
+          </span>
+        </div>
+      </div>
+
+      <div class="table-scroll overflow-x-auto">
+        <table id="expenseTable" class="w-full text-left border-collapse min-w-[720px]">
+          <thead>
+            <tr class="bg-slate-100/90 border-b border-slate-200 text-slate-700 text-xs sm:text-sm font-semibold">
+              <th class="py-3 px-3 sm:px-4 w-12 text-center">#</th>
+              <th class="py-3 px-3 sm:px-4 min-w-[210px]">Item</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Nilu</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Tikka</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Upul</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Isuru</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-36 bg-slate-200/60">Row Total</th>
+            </tr>
+          </thead>
+          <tbody id="expenseTableBody" class="divide-y divide-slate-100 text-sm"></tbody>
+          <tfoot>
+            <!-- Column Totals Row -->
+            <tr id="columnTotalsRow" class="bg-emerald-50/80 border-t-2 border-slate-300 font-bold text-slate-900 text-sm tabular-nums">
+              <td class="py-3.5 px-3 text-center text-xs text-slate-500">Σ</td>
+              <td class="py-3.5 px-4">Total Paid (By Person)</td>
+              <td id="totalNilu" class="py-3.5 px-4 text-right">53,923</td>
+              <td id="totalTikka" class="py-3.5 px-4 text-right">47,533</td>
+              <td id="totalUpul" class="py-3.5 px-4 text-right">8,000</td>
+              <td id="totalIsuru" class="py-3.5 px-4 text-right">1,000</td>
+              <td id="grandTotalCell" class="py-3.5 px-4 text-right bg-emerald-100/80 text-emerald-900">110,456</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <!-- Custom Division & Settlement Section (Read-Only) -->
+    <section aria-label="Expense Division and Settlement" class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+      <!-- Division & Settlement Table -->
+      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 sm:p-6">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-slate-900">Expense Division &amp; Settlement</h2>
+            <p class="text-xs text-slate-500">Isuru is set to 20,000; Nilu, Tikka &amp; Upul split the rest equally</p>
+          </div>
+          <span class="text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums" id="isuruFixedBadge">Isuru Share: 20,000</span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                <th class="py-2 px-2 text-left">Person</th>
+                <th class="py-2 px-2 text-right">Total Paid</th>
+                <th class="py-2 px-2 text-right">Your Share</th>
+                <th class="py-2 px-2 text-right">Balance (Paid - Share)</th>
+              </tr>
+            </thead>
+            <tbody id="settlementBody" class="divide-y divide-slate-100 tabular-nums"></tbody>
+          </table>
+        </div>
+        <p class="text-xs text-slate-500 mt-3">
+          <span class="font-semibold text-emerald-700">Positive balance (+):</span> Paid more than share (to receive).
+          <span class="font-semibold text-rose-600 ml-2">Negative balance (-):</span> Paid less than share (to pay).
+        </p>
+      </div>
+
+      <!-- Division Rules & Transcription Notes -->
+      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 sm:p-6">
+        <h2 class="text-base sm:text-lg font-bold text-slate-900 mb-2">Division Rules &amp; Notes</h2>
+        <p class="text-xs text-slate-500 mb-3">
+          How expenses and division rules are applied in this sheet:
+        </p>
+        <ul class="space-y-2 text-xs sm:text-sm text-slate-600 list-disc pl-5">
+          <li>
+            <strong>Bungalow Rent Excluded:</strong> Bungalow rent is not included in the expenses, keeping Nilu's paid total at <span id="noteNiluPaid" class="font-semibold text-slate-800 tabular-nums">53,923</span> and the grand total at <span id="noteGrandTotal" class="font-semibold text-slate-800 tabular-nums">110,456</span>.
+          </li>
+          <li>
+            <strong>Isuru Fixed Share:</strong> Isuru's share is locked at <span class="font-semibold text-slate-800 tabular-nums">20,000</span> (capped automatically if the grand total is smaller).
+          </li>
+          <li>
+            <strong>Equal 3-Way Remainder:</strong> After deducting Isuru's <span class="tabular-nums">20,000</span> share from the grand total (<span id="noteRemainderCalc" class="tabular-nums">110,456 - 20,000 = 90,456</span>), <strong>Nilu</strong>, <strong>Tikka</strong>, and <strong>Upul</strong> each take an equal one-third share (<span id="noteThreeWayShare" class="font-semibold text-slate-800 tabular-nums">30,152</span> each).
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Dedicated Budget Sheet View (Read-Only) -->
+    <section id="budgetViewSection" aria-label="Budget Sheet" class="hidden bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden mb-8">
+      <div class="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50/70">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold text-slate-900">Budget Sheet (Planned vs. Actual)</h2>
+          <p class="text-xs text-slate-500">Read-only comparison of planned budget amounts against actual spending.</p>
+        </div>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-700 text-xs font-medium self-start sm:self-auto">
+          <svg class="w-3.5 h-3.5 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+          </svg>
+          Read-Only
+        </span>
+      </div>
+
+      <!-- Budget KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 sm:p-6 bg-slate-50/40 border-b border-slate-100">
+        <div class="bg-white border border-slate-200 rounded-xl p-4">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Planned Budget</p>
+          <p id="budgetTotalPlanned" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">110,000</p>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-xl p-4">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Actual Spent</p>
+          <p id="budgetTotalActual" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">110,456</p>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-xl p-4">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Remaining / Variance</p>
+          <p id="budgetTotalVariance" class="text-2xl font-bold tabular-nums mt-1 text-rose-600">-456</p>
+        </div>
+      </div>
+
+      <div class="table-scroll overflow-x-auto">
+        <table class="w-full text-left border-collapse min-w-[640px]">
+          <thead>
+            <tr class="bg-slate-100/90 border-b border-slate-200 text-slate-700 text-xs sm:text-sm font-semibold">
+              <th class="py-3 px-4 w-12 text-center">#</th>
+              <th class="py-3 px-4 min-w-[220px]">Budget Category / Item</th>
+              <th class="py-3 px-4 text-right w-40">Planned Budget</th>
+              <th class="py-3 px-4 text-right w-40">Actual Spent</th>
+              <th class="py-3 px-4 text-right w-44">Variance (Budget - Actual)</th>
+            </tr>
+          </thead>
+          <tbody id="budgetTableBody" class="divide-y divide-slate-100 text-sm tabular-nums"></tbody>
+          <tfoot>
+            <tr class="bg-emerald-50/80 border-t-2 border-slate-300 font-bold text-slate-900 text-sm tabular-nums">
+              <td class="py-3.5 px-4 text-center text-xs text-slate-500">Σ</td>
+              <td class="py-3.5 px-4">Budget Totals</td>
+              <td id="footBudgetPlanned" class="py-3.5 px-4 text-right">110,000</td>
+              <td id="footBudgetActual" class="py-3.5 px-4 text-right">110,456</td>
+              <td id="footBudgetVariance" class="py-3.5 px-4 text-right text-rose-700">-456</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <!-- Bottom Small Admin Unlock & Code Save Bar -->
+    <footer class="mt-8 pt-4 border-t border-slate-200/80 flex flex-col gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <span>Trip Expense &amp; Settlement Sheet · Static HTML Snapshot</span>
+
+        <!-- Compact Admin Toggle & Password Input -->
+        <div id="adminGate" class="flex flex-wrap items-center gap-1.5">
+          <button id="btnAdminToggle" type="button" class="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-500 hover:text-slate-700 hover:bg-slate-200/60 border border-slate-200/80 transition cursor-pointer">
+            Admin
+          </button>
+
+          <div id="adminAuthBox" class="flex items-center gap-1.5 hidden">
+            <input id="adminPasswordInput" type="password" inputmode="numeric" autocomplete="off" placeholder="Passcode" aria-label="Admin password" class="w-24 px-2 py-1 rounded-lg text-xs text-slate-700 bg-white border border-slate-300 focus:border-emerald-500 focus:outline-none">
+            <button id="btnAdminUnlock" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer">
+              Unlock
+            </button>
+          </div>
+
+          <div id="adminActiveControls" class="flex flex-wrap items-center gap-1.5 hidden">
+            <span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
+              Item &amp; Price Edit ON
+            </span>
+            <button id="btnDownloadUpdatedHtml" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer">
+              Save Read-Only HTML
+            </button>
+            <button id="btnCopyUpdatedHtml" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 transition cursor-pointer">
+              Get Read-Only Code
+            </button>
+            <button id="btnAdminLock" type="button" class="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-500 hover:text-rose-600 transition cursor-pointer">
+              Lock
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Code Export Drawer (visible when admin copies/saves read-only code) -->
+      <div id="codeExportDrawer" class="hidden bg-white border border-slate-200 rounded-xl p-3 sm:p-4 shadow-2xs">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <p class="text-xs font-semibold text-slate-700">
+            Read-Only HTML Source (Admin OFF · Edited Items &amp; Prices Saved in <code class="text-slate-900">itemsData</code>)
+          </p>
+          <button id="btnCloseCodeDrawer" type="button" class="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer">
+            Hide
+          </button>
+        </div>
+        <textarea id="updatedHtmlTextarea" rows="7" readonly aria-label="Read-only HTML source code" class="w-full text-[11px] font-mono bg-slate-50 text-slate-700 border border-slate-200 rounded-lg p-2.5 focus:outline-none"></textarea>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. DATA & CONFIGURATION (Includes "Boat ride" 3,000 paid by Nilu)
+    // =========================================================================
+    const ADMIN_PASSCODE = "1984";
+
+    let itemsData = [
+      { id: 1, item: "Vegetable", nilu: null, tikka: 3100, upul: null, isuru: null },
+      { id: 2, item: "Coconut oil / eggs", nilu: null, tikka: 3600, upul: null, isuru: null },
+      { id: 3, item: "Kells", nilu: null, tikka: 14282, upul: null, isuru: null },
+      { id: 4, item: "Meat - Chicken", nilu: null, tikka: null, upul: 3700, isuru: null },
+      { id: 5, item: "Karawala", nilu: null, tikka: null, upul: 450, isuru: null },
+      { id: 6, item: "Pork", nilu: null, tikka: null, upul: 3000, isuru: null },
+      { id: 7, item: "Sandathenna Tickets", nilu: null, tikka: 7000, upul: null, isuru: null },
+      { id: 8, item: "Gregary Tickets", nilu: null, tikka: 1500, upul: null, isuru: null },
+      { id: 9, item: "Tea", nilu: null, tikka: 5400, upul: null, isuru: null },
+      { id: 10, item: "Charide", nilu: null, tikka: 1235, upul: null, isuru: null },
+      { id: 11, item: "Guava", nilu: null, tikka: null, upul: 850, isuru: null },
+      { id: 12, item: "Lunch-2nd Day", nilu: null, tikka: 5500, upul: null, isuru: null },
+      { id: 13, item: "Highland", nilu: null, tikka: 1300, upul: null, isuru: null },
+      { id: 14, item: "Horton plain Ticket", nilu: null, tikka: 3776, upul: null, isuru: null },
+      { id: 15, item: "Tea -Horton plain", nilu: null, tikka: 840, upul: null, isuru: null },
+      { id: 16, item: "Buglaw Staff", nilu: 2000, tikka: null, upul: null, isuru: 1000 },
+      { id: 17, item: "Kells - fruit From Gampaha", nilu: 5163, tikka: null, upul: null, isuru: null },
+      { id: 18, item: "Bread 1st day morning", nilu: 1076, tikka: null, upul: null, isuru: null },
+      { id: 19, item: "Shanthipura Ticket", nilu: 3150, tikka: null, upul: null, isuru: null },
+      { id: 20, item: "Kells - from Gampaha", nilu: 14163, tikka: null, upul: null, isuru: null },
+      { id: 21, item: "Lunch-1st day", nilu: 5550, tikka: null, upul: null, isuru: null },
+      { id: 22, item: "Lunch last day", nilu: 11517, tikka: null, upul: null, isuru: null },
+      { id: 23, item: "Kells 3rd day", nilu: 8304, tikka: null, upul: null, isuru: null },
+      { id: 24, item: "Boat ride", nilu: 3000, tikka: null, upul: null, isuru: null }
+    ];
+
+    let isAdminUnlocked = false;
+
+    // Isuru has a fixed share of 20,000; Nilu, Tikka, and Upul split the remainder equally
+    const FIXED_ISURU_SHARE = 20000;
+
+    // Planned budget categories (actuals are derived from itemized expenses)
+    const BUDGET_PLANS = Object.freeze([
+      Object.freeze({ id: 1, category: "Food, Groceries & Beverages", planned: 55000 }),
+      Object.freeze({ id: 2, category: "Meals, Lunch & Dining",       planned: 35000 }),
+      Object.freeze({ id: 3, category: "Stay & Other Trip Items",     planned: 20000 })
+    ]);
+
+    // =========================================================================
+    // 2. FORMATTING & CALCULATION HELPERS
+    // =========================================================================
+    function formatNumber(num) {
+      if (num === null || num === undefined || num === "" || Number.isNaN(Number(num))) {
+        return "—";
+      }
+      return Number(num).toLocaleString("en-US", { maximumFractionDigits: 2 });
+    }
+
+    function formatZeroNumber(num) {
+      const n = Number(num) || 0;
+      return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    }
+
+    function parsePriceInput(raw) {
+      if (raw === null || raw === undefined) return null;
+      const cleaned = String(raw).replace(/,/g, "").trim();
+      if (cleaned === "" || cleaned === "—") return null;
+      const val = Number(cleaned);
+      return Number.isFinite(val) ? val : null;
+    }
+
+    function showStatus(message, type = "success") {
+      const banner = document.getElementById("statusBanner");
+      const text = document.getElementById("statusText");
+      banner.classList.remove(
+        "hidden",
+        "bg-emerald-50", "text-emerald-800", "border-emerald-200",
+        "bg-amber-50", "text-amber-800", "border-amber-200",
+        "bg-rose-50", "text-rose-800", "border-rose-200"
+      );
+
+      if (type === "error") {
+        banner.classList.add("bg-rose-50", "text-rose-800", "border-rose-200");
+      } else if (type === "warn") {
+        banner.classList.add("bg-amber-50", "text-amber-800", "border-amber-200");
+      } else {
+        banner.classList.add("bg-emerald-50", "text-emerald-800", "border-emerald-200");
+      }
+
+      text.textContent = message;
+    }
+
+    function hideStatus() {
+      document.getElementById("statusBanner").classList.add("hidden");
+    }
+
+    function computeTotals() {
+      let nilu = 0, tikka = 0, upul = 0, isuru = 0;
+      let niluCount = 0, tikkaCount = 0, upulCount = 0, isuruCount = 0;
+
+      for (const row of itemsData) {
+        if (typeof row.nilu === "number") { nilu += row.nilu; niluCount++; }
+        if (typeof row.tikka === "number") { tikka += row.tikka; tikkaCount++; }
+        if (typeof row.upul === "number") { upul += row.upul; upulCount++; }
+        if (typeof row.isuru === "number") { isuru += row.isuru; isuruCount++; }
+      }
+
+      const grandTotal = nilu + tikka + upul + isuru;
+
+      const isuruShare = Math.min(grandTotal, Math.max(0, FIXED_ISURU_SHARE));
+      const remainingForThree = Math.max(0, grandTotal - isuruShare);
+      const equalThreeShare = remainingForThree / 3;
+
+      const shares = {
+        isuru: isuruShare,
+        nilu: equalThreeShare,
+        tikka: equalThreeShare,
+        upul: equalThreeShare
+      };
+
+      return {
+        nilu, tikka, upul, isuru, grandTotal,
+        niluCount, tikkaCount, upulCount, isuruCount,
+        isuruShare, remainingForThree, equalThreeShare, shares
+      };
+    }
+
+    function computeBudgetLines() {
+      let foodActual = 0;
+      let mealsActual = 0;
+      let stayOtherActual = 0;
+
+      for (const row of itemsData) {
+        const rowSum = (row.nilu || 0) + (row.tikka || 0) + (row.upul || 0) + (row.isuru || 0);
+        const name = (row.item || "").toLowerCase();
+        if (name.includes("lunch") || name.includes("tea") || name.includes("bread")) {
+          mealsActual += rowSum;
+        } else if (name.includes("stay") || name.includes("buglaw")) {
+          stayOtherActual += rowSum;
+        } else {
+          foodActual += rowSum;
+        }
+      }
+
+      const actualByIndex = [foodActual, mealsActual, stayOtherActual];
+      return BUDGET_PLANS.map((plan, idx) => ({
+        id: plan.id,
+        category: plan.category,
+        planned: Number(plan.planned) || 0,
+        actual: actualByIndex[idx] !== undefined ? actualByIndex[idx] : 0
+      }));
+    }
+
+    // =========================================================================
+    // 3. RENDERING FUNCTIONS (Read-only by default, price inputs when unlocked)
+    // =========================================================================
+    function renderTable() {
+      const tbody = document.getElementById("expenseTableBody");
+      tbody.innerHTML = "";
+
+      itemsData.forEach((row, index) => {
+        const rowSum =
+          (row.nilu || 0) +
+          (row.tikka || 0) +
+          (row.upul || 0) +
+          (row.isuru || 0);
+
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-50/80 transition-colors";
+
+        const tdIdx = document.createElement("td");
+        tdIdx.className = "py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none";
+        tdIdx.textContent = index + 1;
+        tr.appendChild(tdIdx);
+
+        const tdItem = document.createElement("td");
+        if (isAdminUnlocked) {
+          tdItem.className = "py-1.5 px-2";
+          const itemInput = document.createElement("input");
+          itemInput.type = "text";
+          itemInput.value = row.item !== null && row.item !== undefined ? String(row.item) : "";
+          itemInput.placeholder = "Item name";
+          itemInput.setAttribute("aria-label", `Row ${index + 1} item name`);
+          itemInput.className =
+            "w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-slate-900 font-medium";
+
+          itemInput.addEventListener("input", (e) => {
+            row.item = e.target.value;
+            updateAllSummaries();
+          });
+
+          itemInput.addEventListener("blur", (e) => {
+            row.item = String(e.target.value || "").trim();
+            e.target.value = row.item;
+            updateAllSummaries();
+          });
+
+          tdItem.appendChild(itemInput);
+        } else {
+          tdItem.className = "py-3 px-3 sm:px-4 font-medium text-slate-800";
+          tdItem.textContent = row.item;
+        }
+        tr.appendChild(tdItem);
+
+        const cols = ["nilu", "tikka", "upul", "isuru"];
+        cols.forEach((colKey) => {
+          const td = document.createElement("td");
+          const val = row[colKey];
+
+          if (isAdminUnlocked) {
+            td.className = "py-1.5 px-2";
+            const input = document.createElement("input");
+            input.type = "text";
+            input.inputMode = "decimal";
+            input.value = val !== null && val !== undefined ? formatZeroNumber(val) : "";
+            input.placeholder = "—";
+            input.setAttribute("aria-label", `Row ${index + 1} ${colKey} price`);
+            input.className =
+              "w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums";
+
+            input.addEventListener("focus", (e) => {
+              e.target.value = row[colKey] !== null && row[colKey] !== undefined ? String(row[colKey]) : "";
+              e.target.select();
+            });
+
+            input.addEventListener("input", (e) => {
+              row[colKey] = parsePriceInput(e.target.value);
+              updateRowTotalCell(tr, row);
+              updateAllSummaries();
+            });
+
+            input.addEventListener("blur", (e) => {
+              const parsed = parsePriceInput(e.target.value);
+              row[colKey] = parsed;
+              e.target.value = parsed !== null ? formatZeroNumber(parsed) : "";
+              updateRowTotalCell(tr, row);
+              updateAllSummaries();
+            });
+
+            td.appendChild(input);
+          } else {
+            td.className = `py-3 px-3 sm:px-4 text-right tabular-nums ${
+              val !== null ? "text-slate-800 font-medium" : "text-slate-300"
+            }`;
+            td.textContent = formatNumber(val);
+          }
+
+          tr.appendChild(td);
+        });
+
+        const tdRowTotal = document.createElement("td");
+        tdRowTotal.className =
+          "py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell";
+        tdRowTotal.textContent = rowSum > 0 ? formatZeroNumber(rowSum) : "0";
+        tr.appendChild(tdRowTotal);
+
+        tbody.appendChild(tr);
+      });
+
+      updateAllSummaries();
+    }
+
+    function updateRowTotalCell(tr, row) {
+      const rowSum =
+        (row.nilu || 0) +
+        (row.tikka || 0) +
+        (row.upul || 0) +
+        (row.isuru || 0);
+      const cell = tr.querySelector(".row-total-cell");
+      if (cell) {
+        cell.textContent = rowSum > 0 ? formatZeroNumber(rowSum) : "0";
+      }
+    }
+
+    function updateAllSummaries() {
+      const t = computeTotals();
+
+      // Footer cells
+      document.getElementById("totalNilu").textContent = formatZeroNumber(t.nilu);
+      document.getElementById("totalTikka").textContent = formatZeroNumber(t.tikka);
+      document.getElementById("totalUpul").textContent = formatZeroNumber(t.upul);
+      document.getElementById("totalIsuru").textContent = formatZeroNumber(t.isuru);
+      document.getElementById("grandTotalCell").textContent = formatZeroNumber(t.grandTotal);
+
+      // Top summary cards
+      document.getElementById("cardGrandTotal").textContent = formatZeroNumber(t.grandTotal);
+      const checkEl = document.getElementById("cardSheetCheck");
+      checkEl.textContent = `Current computed total: ${formatZeroNumber(t.grandTotal)}`;
+      checkEl.className = "text-xs text-emerald-700 mt-1.5 font-medium";
+
+      document.getElementById("cardNiluTotal").textContent = formatZeroNumber(t.nilu);
+      document.getElementById("cardNiluCount").textContent = `${t.niluCount} recorded items`;
+
+      document.getElementById("cardTikkaTotal").textContent = formatZeroNumber(t.tikka);
+      document.getElementById("cardTikkaCount").textContent = `${t.tikkaCount} recorded items`;
+
+      document.getElementById("cardUpulIsuruTotal").textContent = formatZeroNumber(t.upul + t.isuru);
+      document.getElementById("cardUpulIsuruSub").textContent =
+        `Upul: ${formatZeroNumber(t.upul)} · Isuru: ${formatZeroNumber(t.isuru)}`;
+
+      // Notes dynamic values
+      const noteNiluPaid = document.getElementById("noteNiluPaid");
+      const noteGrandTotal = document.getElementById("noteGrandTotal");
+      const noteRemainderCalc = document.getElementById("noteRemainderCalc");
+      const noteThreeWayShare = document.getElementById("noteThreeWayShare");
+
+      if (noteNiluPaid) noteNiluPaid.textContent = formatZeroNumber(t.nilu);
+      if (noteGrandTotal) noteGrandTotal.textContent = formatZeroNumber(t.grandTotal);
+      if (noteRemainderCalc) {
+        noteRemainderCalc.textContent = `${formatZeroNumber(t.grandTotal)} - ${formatZeroNumber(t.isuruShare)} = ${formatZeroNumber(t.remainingForThree)}`;
+      }
+      if (noteThreeWayShare) {
+        noteThreeWayShare.textContent = formatZeroNumber(Math.round(t.equalThreeShare * 100) / 100);
+      }
+
+      renderSettlementTable(t);
+      renderBudgetTable();
+    }
+
+    function renderBudgetTable() {
+      const tbody = document.getElementById("budgetTableBody");
+      if (!tbody) return;
+      tbody.innerHTML = "";
+
+      const lines = computeBudgetLines();
+      let sumPlanned = 0;
+      let sumActual = 0;
+
+      lines.forEach((line, idx) => {
+        const planned = Number(line.planned) || 0;
+        const actual = Number(line.actual) || 0;
+        const variance = planned - actual;
+        sumPlanned += planned;
+        sumActual += actual;
+
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-50/80 transition-colors";
+
+        const tdIdx = document.createElement("td");
+        tdIdx.className = "py-3 px-4 text-center text-xs text-slate-400 font-medium";
+        tdIdx.textContent = idx + 1;
+        tr.appendChild(tdIdx);
+
+        const tdCat = document.createElement("td");
+        tdCat.className = "py-3 px-4 font-medium text-slate-800";
+        tdCat.textContent = line.category;
+        tr.appendChild(tdCat);
+
+        const tdPlanned = document.createElement("td");
+        tdPlanned.className = "py-3 px-4 text-right text-slate-800 tabular-nums";
+        tdPlanned.textContent = formatZeroNumber(planned);
+        tr.appendChild(tdPlanned);
+
+        const tdActual = document.createElement("td");
+        tdActual.className = "py-3 px-4 text-right text-slate-700 tabular-nums";
+        tdActual.textContent = formatZeroNumber(actual);
+        tr.appendChild(tdActual);
+
+        const tdVar = document.createElement("td");
+        tdVar.className = `py-3 px-4 text-right font-semibold ${
+          variance < 0 ? "text-rose-600" : "text-emerald-700"
+        }`;
+        tdVar.textContent = (variance > 0 ? "+" : "") + formatZeroNumber(variance);
+        tr.appendChild(tdVar);
+
+        tbody.appendChild(tr);
+      });
+
+      const totalVariance = sumPlanned - sumActual;
+      document.getElementById("budgetTotalPlanned").textContent = formatZeroNumber(sumPlanned);
+      document.getElementById("budgetTotalActual").textContent = formatZeroNumber(sumActual);
+      const varCardEl = document.getElementById("budgetTotalVariance");
+      varCardEl.textContent = (totalVariance > 0 ? "+" : "") + formatZeroNumber(totalVariance);
+      varCardEl.className = `text-2xl font-bold tabular-nums mt-1 ${
+        totalVariance < 0 ? "text-rose-600" : "text-emerald-700"
+      }`;
+
+      document.getElementById("footBudgetPlanned").textContent = formatZeroNumber(sumPlanned);
+      document.getElementById("footBudgetActual").textContent = formatZeroNumber(sumActual);
+      const footVarEl = document.getElementById("footBudgetVariance");
+      footVarEl.textContent = (totalVariance > 0 ? "+" : "") + formatZeroNumber(totalVariance);
+      footVarEl.className = `py-3.5 px-4 text-right ${
+        totalVariance < 0 ? "text-rose-700" : "text-emerald-800"
+      }`;
+    }
+
+    function setActiveTab(tabName) {
+      const tabExpenses = document.getElementById("tabExpenses");
+      const tabBudget = document.getElementById("tabBudget");
+      const budgetSection = document.getElementById("budgetViewSection");
+      const expenseSections = document.querySelectorAll(
+        "section[aria-label='Expense Summary'], section[aria-label='Itemized Expense Table'], section[aria-label='Expense Division and Settlement']"
+      );
+
+      if (tabName === "budget") {
+        tabBudget.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 text-white shadow-2xs transition cursor-pointer";
+        tabBudget.setAttribute("aria-selected", "true");
+        tabExpenses.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer";
+        tabExpenses.setAttribute("aria-selected", "false");
+        budgetSection.classList.remove("hidden");
+        expenseSections.forEach((sec) => sec.classList.add("hidden"));
+      } else {
+        tabExpenses.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 text-white shadow-2xs transition cursor-pointer";
+        tabExpenses.setAttribute("aria-selected", "true");
+        tabBudget.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer";
+        tabBudget.setAttribute("aria-selected", "false");
+        budgetSection.classList.add("hidden");
+        expenseSections.forEach((sec) => sec.classList.remove("hidden"));
+      }
+    }
+
+    function renderSettlementTable(totals) {
+      const tbody = document.getElementById("settlementBody");
+      tbody.innerHTML = "";
+
+      const people = [
+        { key: "isuru", label: "Isuru (Fixed)" },
+        { key: "nilu",  label: "Nilu (1/3 of rest)" },
+        { key: "tikka", label: "Tikka (1/3 of rest)" },
+        { key: "upul",  label: "Upul (1/3 of rest)" }
+      ];
+
+      people.forEach((person) => {
+        const paid = Number(totals[person.key]) || 0;
+        const share = Number(totals.shares[person.key]) || 0;
+        const diff = paid - share;
+
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-50";
+
+        const tdLabel = document.createElement("td");
+        tdLabel.className = "py-2.5 px-2 font-medium text-slate-800";
+        tdLabel.textContent = person.label;
+        tr.appendChild(tdLabel);
+
+        const tdPaid = document.createElement("td");
+        tdPaid.className = "py-2.5 px-2 text-right text-slate-700";
+        tdPaid.textContent = formatZeroNumber(paid);
+        tr.appendChild(tdPaid);
+
+        const tdShare = document.createElement("td");
+        tdShare.className = "py-2.5 px-2 text-right font-semibold text-slate-800";
+        tdShare.textContent = formatZeroNumber(Math.round(share * 100) / 100);
+        tr.appendChild(tdShare);
+
+        const tdDiff = document.createElement("td");
+        const roundedDiff = Math.round(diff * 100) / 100;
+        tdDiff.className = `py-2.5 px-2 text-right font-semibold ${
+          roundedDiff < -0.005 ? "text-rose-600" : "text-emerald-700"
+        }`;
+        tdDiff.textContent = (roundedDiff > 0 ? "+" : "") + formatZeroNumber(roundedDiff);
+        tr.appendChild(tdDiff);
+
+        tbody.appendChild(tr);
+      });
+
+      // Total row for settlement table
+      const totalTr = document.createElement("tr");
+      totalTr.className = "border-t-2 border-slate-200 bg-slate-50 font-bold text-slate-900";
+      const totalShareSum =
+        totals.shares.isuru + totals.shares.nilu + totals.shares.tikka + totals.shares.upul;
+      totalTr.innerHTML = `
+        <td class="py-2.5 px-2">Total</td>
+        <td class="py-2.5 px-2 text-right">${formatZeroNumber(totals.grandTotal)}</td>
+        <td class="py-2.5 px-2 text-right">${formatZeroNumber(Math.round(totalShareSum * 100) / 100)}</td>
+        <td class="py-2.5 px-2 text-right text-slate-600">0</td>
+      `;
+      tbody.appendChild(totalTr);
+
+      document.getElementById("isuruFixedBadge").textContent =
+        `Isuru Share: ${formatZeroNumber(totals.shares.isuru)}`;
+    }
+
+    // =========================================================================
+    // 4. EXCEL (.XLSX) & CSV EXPORT
+    // =========================================================================
+    function buildSheetRows() {
+      const t = computeTotals();
+      const rows = [
+        ["#", "Item", "Nilu", "Tikka", "Upul", "Isuru", "Row Total"]
+      ];
+
+      itemsData.forEach((row, idx) => {
+        const rowSum =
+          (row.nilu || 0) +
+          (row.tikka || 0) +
+          (row.upul || 0) +
+          (row.isuru || 0);
+        rows.push([
+          idx + 1,
+          row.item || "",
+          row.nilu !== null ? row.nilu : "",
+          row.tikka !== null ? row.tikka : "",
+          row.upul !== null ? row.upul : "",
+          row.isuru !== null ? row.isuru : "",
+          rowSum
+        ]);
+      });
+
+      rows.push([
+        "",
+        "TOTAL PAID",
+        t.nilu,
+        t.tikka,
+        t.upul,
+        t.isuru,
+        t.grandTotal
+      ]);
+
+      rows.push([]);
+      rows.push(["", "Division & Settlement", "Total Paid", "Share", "Balance (Paid - Share)"]);
+      rows.push(["", "Isuru (Fixed)", t.isuru, t.shares.isuru, t.isuru - t.shares.isuru]);
+      rows.push(["", "Nilu (1/3 of remainder)", t.nilu, t.shares.nilu, t.nilu - t.shares.nilu]);
+      rows.push(["", "Tikka (1/3 of remainder)", t.tikka, t.shares.tikka, t.tikka - t.shares.tikka]);
+      rows.push(["", "Upul (1/3 of remainder)", t.upul, t.shares.upul, t.upul - t.shares.upul]);
+
+      return rows;
+    }
+
+    function exportToExcel() {
+      try {
+        if (typeof XLSX === "undefined") {
+          showStatus("Excel library is unavailable right now. Try Export CSV instead.", "error");
+          return;
+        }
+
+        const wb = XLSX.utils.book_new();
+        const mainSheetData = buildSheetRows();
+        const wsMain = XLSX.utils.aoa_to_sheet(mainSheetData);
+        wsMain["!cols"] = [
+          { wch: 5 },
+          { wch: 28 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 16 }
+        ];
+        XLSX.utils.book_append_sheet(wb, wsMain, "Expenses");
+
+        const t = computeTotals();
+        const summaryData = [
+          ["Person", "Total Paid", "Share", "Balance (Paid - Share)"],
+          ["Isuru", t.isuru, t.shares.isuru, t.isuru - t.shares.isuru],
+          ["Nilu", t.nilu, t.shares.nilu, t.nilu - t.shares.nilu],
+          ["Tikka", t.tikka, t.shares.tikka, t.tikka - t.shares.tikka],
+          ["Upul", t.upul, t.shares.upul, t.upul - t.shares.upul],
+          [],
+          ["Grand Total Paid", t.grandTotal]
+        ];
+        const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
+        wsSummary["!cols"] = [
+          { wch: 22 },
+          { wch: 16 },
+          { wch: 16 },
+          { wch: 22 }
+        ];
+        XLSX.utils.book_append_sheet(wb, wsSummary, "Settlement");
+
+        const budgetLines = computeBudgetLines();
+        const budgetRows = [
+          ["#", "Budget Category / Item", "Planned Budget", "Actual Spent", "Variance (Budget - Actual)"]
+        ];
+        let bPlannedSum = 0;
+        let bActualSum = 0;
+        budgetLines.forEach((line, idx) => {
+          const p = Number(line.planned) || 0;
+          const a = Number(line.actual) || 0;
+          bPlannedSum += p;
+          bActualSum += a;
+          budgetRows.push([idx + 1, line.category || "", p, a, p - a]);
+        });
+        budgetRows.push(["", "TOTAL", bPlannedSum, bActualSum, bPlannedSum - bActualSum]);
+
+        const wsBudget = XLSX.utils.aoa_to_sheet(budgetRows);
+        wsBudget["!cols"] = [
+          { wch: 5 },
+          { wch: 30 },
+          { wch: 16 },
+          { wch: 16 },
+          { wch: 24 }
+        ];
+        XLSX.utils.book_append_sheet(wb, wsBudget, "Budget Sheet");
+
+        XLSX.writeFile(wb, "Trip_Expense_Settlement.xlsx");
+        showStatus("Downloaded Trip_Expense_Settlement.xlsx.", "success");
+      } catch (err) {
+        console.error("Excel export error:", err);
+        showStatus("Could not generate .xlsx file. Please try Export CSV.", "error");
+      }
+    }
+
+    function exportToCsv() {
+      try {
+        const rows = buildSheetRows();
+        const csvContent = rows
+          .map((row) =>
+            row
+              .map((cell) => {
+                const str = cell === null || cell === undefined ? "" : String(cell);
+                if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+                  return `"${str.replace(/"/g, '""')}"`;
+                }
+                return str;
+              })
+              .join(",")
+          )
+          .join("\n");
+
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "Trip_Expense_Settlement.csv");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+
+        showStatus("Downloaded Trip_Expense_Settlement.csv.", "success");
+      } catch (err) {
+        console.error("CSV export error:", err);
+        showStatus("Failed to export CSV.", "error");
+      }
+    }
+
+    // =========================================================================
+    // 5. ADMIN PASSCODE ("1984") & SAVING EDITED ITEMS/PRICES INTO READ-ONLY HTML
+    // =========================================================================
+    function buildCleanReadOnlyCloneHtml() {
+      const serializedItems = itemsData
+        .map((r) => {
+          const fmtVal = (v) => (v === null || v === undefined ? "null" : String(Number(v)));
+          const safeName = JSON.stringify(String(r.item || ""));
+          return `      { id: ${Number(r.id)}, item: ${safeName}, nilu: ${fmtVal(r.nilu)}, tikka: ${fmtVal(r.tikka)}, upul: ${fmtVal(r.upul)}, isuru: ${fmtVal(r.isuru)} }`;
+        })
+        .join(",\n");
+
+      const arrayBlock = `let itemsData = [\n${serializedItems}\n    ];`;
+
+      // Clone the live DOM so we can export a clean read-only snapshot with admin locked (OFF)
+      const cloneRoot = document.documentElement.cloneNode(true);
+
+      const cloneAdminAuth = cloneRoot.querySelector("#adminAuthBox");
+      const cloneAdminActive = cloneRoot.querySelector("#adminActiveControls");
+      const cloneDrawer = cloneRoot.querySelector("#codeExportDrawer");
+      const cloneTextarea = cloneRoot.querySelector("#updatedHtmlTextarea");
+      const clonePassInput = cloneRoot.querySelector("#adminPasswordInput");
+
+      if (cloneAdminAuth) cloneAdminAuth.classList.add("hidden");
+      if (cloneAdminActive) cloneAdminActive.classList.add("hidden");
+      if (cloneDrawer) cloneDrawer.classList.add("hidden");
+      if (cloneTextarea) cloneTextarea.value = "";
+      if (clonePassInput) clonePassInput.value = "";
+
+      const cloneTbody = cloneRoot.querySelector("#expenseTableBody");
+      if (cloneTbody) {
+        cloneTbody.innerHTML = "";
+        itemsData.forEach((row, index) => {
+          const rowSum =
+            (row.nilu || 0) +
+            (row.tikka || 0) +
+            (row.upul || 0) +
+            (row.isuru || 0);
+
+          const tr = document.createElement("tr");
+          tr.className = "hover:bg-slate-50/80 transition-colors";
+
+          const tdIdx = document.createElement("td");
+          tdIdx.className = "py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none";
+          tdIdx.textContent = String(index + 1);
+          tr.appendChild(tdIdx);
+
+          const tdItem = document.createElement("td");
+          tdItem.className = "py-3 px-3 sm:px-4 font-medium text-slate-800";
+          tdItem.textContent = String(row.item || "");
+          tr.appendChild(tdItem);
+
+          ["nilu", "tikka", "upul", "isuru"].forEach((colKey) => {
+            const td = document.createElement("td");
+            const val = row[colKey];
+            td.className = `py-3 px-3 sm:px-4 text-right tabular-nums ${
+              val !== null ? "text-slate-800 font-medium" : "text-slate-300"
+            }`;
+            td.textContent = formatNumber(val);
+            tr.appendChild(td);
+          });
+
+          const tdRowTotal = document.createElement("td");
+          tdRowTotal.className =
+            "py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell";
+          tdRowTotal.textContent = rowSum > 0 ? formatZeroNumber(rowSum) : "0";
+          tr.appendChild(tdRowTotal);
+
+          cloneTbody.appendChild(tr);
+        });
+      }
+
+      let rawHtml = "<!DOCTYPE html>\n" + cloneRoot.outerHTML;
+
+      rawHtml = rawHtml.replace(
+        /let itemsData = \[[\s\S]*?\n    \];/,
+        arrayBlock
+      );
+      rawHtml = rawHtml.replace(
+        /let isAdminUnlocked = (true|false);/,
+        "let isAdminUnlocked = false;"
+      );
+
+      return rawHtml;
+    }
+
+    function openCodeDrawerWithUpdatedHtml() {
+      const htmlCode = buildCleanReadOnlyCloneHtml();
+      const drawer = document.getElementById("codeExportDrawer");
+      const textarea = document.getElementById("updatedHtmlTextarea");
+      textarea.value = htmlCode;
+      drawer.classList.remove("hidden");
+      return htmlCode;
+    }
+
+    function downloadUpdatedHtmlFile() {
+      try {
+        const htmlCode = openCodeDrawerWithUpdatedHtml();
+        const blob = new Blob([htmlCode], { type: "text/html;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "Trip_Expense_Settlement.html");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        showStatus("Downloaded read-only HTML (Admin OFF) with your items and prices saved.", "success");
+      } catch (err) {
+        console.error("HTML save error:", err);
+        showStatus("Could not download read-only HTML file.", "error");
+      }
+    }
+
+    async function copyUpdatedHtmlCode() {
+      const htmlCode = openCodeDrawerWithUpdatedHtml();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(htmlCode);
+          showStatus("Copied read-only HTML code (Admin OFF) with your items and prices.", "success");
+        } else {
+          const textarea = document.getElementById("updatedHtmlTextarea");
+          textarea.select();
+          document.execCommand("copy");
+          showStatus("Selected read-only HTML code (Admin OFF) in the box below.", "success");
+        }
+      } catch (err) {
+        console.error("Clipboard copy error:", err);
+        showStatus("Read-only HTML code (Admin OFF) is shown below for manual copy.", "warn");
+      }
+    }
+
+    function syncAdminControlsUI() {
+      const authBox = document.getElementById("adminAuthBox");
+      const activeControls = document.getElementById("adminActiveControls");
+      if (isAdminUnlocked) {
+        authBox.classList.add("hidden");
+        activeControls.classList.remove("hidden");
+      } else {
+        activeControls.classList.add("hidden");
+        document.getElementById("codeExportDrawer").classList.add("hidden");
+      }
+    }
+
+    function attemptAdminUnlock() {
+      const input = document.getElementById("adminPasswordInput");
+      const entered = (input.value || "").trim();
+      if (entered === ADMIN_PASSCODE) {
+        isAdminUnlocked = true;
+        input.value = "";
+        syncAdminControlsUI();
+        renderTable();
+        showStatus("Admin unlocked: you can edit both item names and prices, then export read-only code with Admin OFF.", "warn");
+      } else {
+        input.value = "";
+        showStatus("Incorrect admin password.", "error");
+      }
+    }
+
+    // =========================================================================
+    // 6. EVENT LISTENERS & INITIALIZATION
+    // =========================================================================
+    document.getElementById("btnExportXlsx").addEventListener("click", exportToExcel);
+    document.getElementById("btnExportCsv").addEventListener("click", exportToCsv);
+    document.getElementById("tabExpenses").addEventListener("click", () => setActiveTab("expenses"));
+    document.getElementById("tabBudget").addEventListener("click", () => setActiveTab("budget"));
+    document.getElementById("btnDismissStatus").addEventListener("click", hideStatus);
+
+    document.getElementById("btnAdminToggle").addEventListener("click", () => {
+      if (isAdminUnlocked) {
+        openCodeDrawerWithUpdatedHtml();
+        return;
+      }
+      const authBox = document.getElementById("adminAuthBox");
+      authBox.classList.toggle("hidden");
+      if (!authBox.classList.contains("hidden")) {
+        document.getElementById("adminPasswordInput").focus();
+      }
+    });
+
+    document.getElementById("btnAdminUnlock").addEventListener("click", attemptAdminUnlock);
+
+    document.getElementById("adminPasswordInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        attemptAdminUnlock();
+      }
+    });
+
+    document.getElementById("btnAdminLock").addEventListener("click", () => {
+      isAdminUnlocked = false;
+      syncAdminControlsUI();
+      renderTable();
+      showStatus("Admin locked. Sheet returned to read-only mode.", "success");
+    });
+
+    document.getElementById("btnDownloadUpdatedHtml").addEventListener("click", downloadUpdatedHtmlFile);
+    document.getElementById("btnCopyUpdatedHtml").addEventListener("click", copyUpdatedHtmlCode);
+    document.getElementById("btnCloseCodeDrawer").addEventListener("click", () => {
+      document.getElementById("codeExportDrawer").classList.add("hidden");
+    });
+
+    // Initial render
+    window.addEventListener("DOMContentLoaded", () => {
+      renderTable();
+    });
+  </script>
+</body>
+</html>
