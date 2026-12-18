@@ -1,0 +1,1729 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<script data-gemini-client-app-runtime="true" data-bard-client-injected="true">(function() {
+  // Rate limit: cap messages per 1000ms window to avoid freezing parent window on infinite log loops
+  var MAX_MESSAGES_PER_SEC = 100;
+  var windowStart = Date.now();
+  var sentCount = 0;
+  function postToParent(msg) {
+    var now = Date.now();
+    if (now - windowStart >= 1000) {
+      windowStart = now;
+      sentCount = 0;
+    }
+    if (sentCount >= MAX_MESSAGES_PER_SEC) {
+      return;
+    }
+    sentCount++;
+    window.parent.postMessage(msg, '*');
+  }
+
+  // 1. Console & Error Interception
+  var originalConsoleLog = console.log;
+  var originalConsoleWarn = console.warn;
+  var originalConsoleError = console.error;
+
+  function stringifyArg(arg) {
+    if (arg instanceof Error) {
+      return arg.message || String(arg);
+    }
+    if (typeof arg === 'object' && arg !== null) {
+      try {
+        return JSON.stringify(arg);
+      } catch (e) {
+        return '[Circular Object]';
+      }
+    }
+    return String(arg);
+  }
+
+  function stringifyArgs(args) {
+    var parts = [];
+    for (var i = 0; i < args.length; i++) {
+      parts.push(stringifyArg(args[i]));
+    }
+    return parts.join(' ');
+  }
+
+  function getErrorDetails(err) {
+    if (err instanceof Error) {
+      return {
+        message: err.message || String(err),
+        name: err.name || 'Error',
+        stack: err.stack || null
+      };
+    }
+    try {
+      return {
+        message: typeof err === 'string' ? err : JSON.stringify(err),
+        name: 'UnknownErrorType',
+        stack: null
+      };
+    } catch (e) {
+      return {
+        message: String(err),
+        name: 'UnknownErrorType',
+        stack: null
+      };
+    }
+  }
+
+  console.log = function() {
+    var args = Array.prototype.slice.call(arguments);
+    var message = stringifyArgs(args);
+    postToParent({
+      type: 'log',
+      level: 'log',
+      message: message,
+      timestamp: Date.now()
+    });
+    if (originalConsoleLog) {
+      originalConsoleLog.apply(console, args);
+    }
+  };
+
+  console.warn = function() {
+    var args = Array.prototype.slice.call(arguments);
+    var message = stringifyArgs(args);
+    postToParent({
+      type: 'log',
+      level: 'warn',
+      message: message,
+      timestamp: Date.now()
+    });
+    if (originalConsoleWarn) {
+      originalConsoleWarn.apply(console, args);
+    }
+  };
+
+  console.error = function() {
+    var args = Array.prototype.slice.call(arguments);
+    var errArg = null;
+    for (var i = 0; i < args.length; i++) {
+      if (args[i] instanceof Error || (args[i] && typeof args[i] === 'object' && 'stack' in args[i])) {
+        errArg = args[i];
+        break;
+      }
+    }
+    var first = args[0];
+    var details = getErrorDetails(errArg || first);
+    var name = first instanceof Error ? getErrorDetails(first).name : 'ConsoleLoggedError';
+    var message = args.length > 1 ? stringifyArgs(args) : details.message;
+    postToParent({
+      type: 'error',
+      source: 'CONSOLE_ERROR',
+      message: message,
+      name: name,
+      stack: details.stack,
+      timestamp: Date.now()
+    });
+    if (originalConsoleError) {
+      originalConsoleError.apply(console, args);
+    }
+  };
+
+  window.addEventListener('error', function(event) {
+    var details = event.error ? getErrorDetails(event.error) : {
+      message: event.message || 'Script error',
+      name: 'GlobalError',
+      stack: null
+    };
+    postToParent({
+      type: 'error',
+      source: 'global',
+      message: details.message,
+      name: details.name,
+      stack: details.stack,
+      timestamp: Date.now()
+    });
+  });
+
+  window.addEventListener('unhandledrejection', function(event) {
+    var details = getErrorDetails(event.reason);
+    postToParent({
+      type: 'error',
+      source: 'unhandledrejection',
+      message: details.message || 'Unhandled Promise Rejection',
+      name: details.name || 'UnhandledRejection',
+      stack: details.stack,
+      timestamp: Date.now()
+    });
+  });
+
+  // 2. Prevent Scroll Chaining
+(function() {
+  if (window.__GEMINI_SCROLL_CHAINING_GUARD_INSTALLED__) {
+    return;
+  }
+  window.__GEMINI_SCROLL_CHAINING_GUARD_INSTALLED__ = true;
+
+  var SCROLL_KEYS = {
+    'ArrowUp': 1, 'ArrowDown': 1, 'ArrowLeft': 1, 'ArrowRight': 1,
+    ' ': 1, 'Spacebar': 1, 'PageUp': 1, 'PageDown': 1, 'Home': 1, 'End': 1
+  };
+  var HORIZONTAL_KEYS = { 'ArrowLeft': 1, 'ArrowRight': 1 };
+  var SPACE_KEYS = { ' ': 1, 'Spacebar': 1 };
+  var INTERACTIVE_SPACE_SELECTOR =
+    "button, a, summary, [role='button'], [role='checkbox'], [role='tab'], [role='switch'], [role='menuitem'], [role='option'], [role='radio'], [role='slider']";
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    var tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+      tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  function isInteractiveSpaceTarget(target) {
+    if (!target) return false;
+    var tagName = target.tagName;
+    if (tagName === 'BUTTON' || tagName === 'A' || tagName === 'SUMMARY') {
+      return true;
+    }
+    return typeof target.closest === 'function' && Boolean(target.closest(INTERACTIVE_SPACE_SELECTOR));
+  }
+
+  function canScroll(node, horizontal) {
+    var overflows = horizontal ? node.scrollWidth > node.clientWidth
+                               : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    var style = window.getComputedStyle(node);
+    var overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  function hasScrollableAncestor(target, horizontal) {
+    var node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    var scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS[event.key]) return;
+    if (event.defaultPrevented) return;
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    if (isTextEntryTarget(event.target)) return;
+    if (SPACE_KEYS[event.key] && isInteractiveSpaceTarget(event.target)) return;
+
+    var horizontal = !!HORIZONTAL_KEYS[event.key];
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(event.target, horizontal)) return;
+
+    event.preventDefault();
+  }, { passive: false });
+})();
+})();</script>
+<script data-bard-client-injected="true">(function() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+  var SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+  var PROTOCOL_RELATIVE_RE = /^\/\/[^/\s\\]/;
+
+  function postBlocked(href) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        {
+          type: 'blockedRelativeNavigation',
+          href: typeof href === 'string' ? href.slice(0, 200) : ''
+        },
+        '*'
+      );
+    }
+  }
+
+  function parseHttpUrl(raw) {
+    try {
+      var parsed = new URL(raw);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed;
+      }
+    } catch (err) {}
+    return null;
+  }
+
+  // SafeContentFrame runs on protocol 'blob:' with origin 'https://<hash>.scf.usercontent.goog'
+  // (or on 'https:' under unsafeDocumentWrite), so compare origin regardless of loc.protocol.
+  function isSameSandboxOriginHttpUrl(parsed) {
+    var loc = window.location;
+    return Boolean(loc && loc.origin && loc.origin !== 'null' && parsed.origin === loc.origin);
+  }
+
+  function isSameDocumentHashUrl(parsed) {
+    var loc = window.location;
+    if (!loc || !parsed.hash) {
+      return false;
+    }
+    return (
+      parsed.protocol === loc.protocol &&
+      parsed.origin === loc.origin &&
+      parsed.pathname === loc.pathname &&
+      parsed.search === loc.search
+    );
+  }
+
+  // Action-less forms and href="" resolve to the current blob: URL (plus a query string for GET),
+  // which cannot be re-fetched and lands on an error page instead of reloading the preview.
+  function isCurrentBlobDocumentUrl(parsed) {
+    var loc = window.location;
+    if (!loc || loc.protocol !== 'blob:' || parsed.protocol !== 'blob:') {
+      return false;
+    }
+    var currentHref = typeof loc.href === 'string' ? loc.href : '';
+    return parsed.href.split(/[?#]/)[0] === currentHref.split(/[?#]/)[0];
+  }
+
+  function getExternalBaseUrl() {
+    var baseEl = document.querySelector('base[href]');
+    if (!baseEl) {
+      return null;
+    }
+    var rawBase = (baseEl.getAttribute('href') || '').trim();
+    if (!rawBase) {
+      return null;
+    }
+    var candidate = PROTOCOL_RELATIVE_RE.test(rawBase) ? 'https:' + rawBase : rawBase;
+    var parsed = parseHttpUrl(candidate);
+    if (!parsed || isSameSandboxOriginHttpUrl(parsed)) {
+      return null;
+    }
+    return parsed;
+  }
+
+  function getTargetElement(target) {
+    if (!target) {
+      return null;
+    }
+    return target.nodeType === 1 ? target : target.parentElement || null;
+  }
+
+  function isPrimaryUnmodifiedClick(event) {
+    return (
+      (typeof event.button !== 'number' || event.button === 0) &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey
+    );
+  }
+
+  function openExternalUrl(url) {
+    if (typeof window.open === 'function') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  function handleExternalOrSameOriginHttp(event, rawHref, parsed, targetAttr, forceOpenInNewTab) {
+    if (isSameDocumentHashUrl(parsed)) {
+      return;
+    }
+    if (isSameSandboxOriginHttpUrl(parsed)) {
+      event.preventDefault();
+      postBlocked(rawHref);
+      return;
+    }
+    if ((forceOpenInNewTab || targetAttr !== '_blank') && isPrimaryUnmodifiedClick(event)) {
+      event.preventDefault();
+      openExternalUrl(parsed.href);
+    }
+  }
+
+  // Bubble phase on window so guest SPA routers and document click listeners that call
+  // event.preventDefault() run before this fallback intercepts the navigation.
+  window.addEventListener('click', function(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    var element = getTargetElement(event.target);
+    if (!element || typeof element.closest !== 'function') {
+      return;
+    }
+    var anchor = element.closest('a[href], area[href]');
+    if (!anchor || anchor.hasAttribute('download')) {
+      return;
+    }
+    var rawHref = (anchor.getAttribute('href') || '').trim();
+    // Empty href="" is a cross-document navigation to the current document (or <base href>), so it
+    // falls through to the external-base / blocked handling below instead of returning early.
+    if (rawHref.charAt(0) === '#') {
+      return;
+    }
+    var targetAttr = (anchor.getAttribute('target') || '').trim().toLowerCase();
+    var isBlob = Boolean(window.location && window.location.protocol === 'blob:');
+
+    if (PROTOCOL_RELATIVE_RE.test(rawHref)) {
+      var protoUrl = parseHttpUrl('https:' + rawHref);
+      if (protoUrl) {
+        handleExternalOrSameOriginHttp(event, rawHref, protoUrl, targetAttr, isBlob);
+      }
+      return;
+    }
+
+    if (SCHEME_RE.test(rawHref)) {
+      var scheme = rawHref.slice(0, rawHref.indexOf(':') + 1).toLowerCase();
+      if (scheme === 'file:') {
+        event.preventDefault();
+        postBlocked(rawHref);
+        return;
+      }
+      if (scheme !== 'http:' && scheme !== 'https:') {
+        return;
+      }
+      var httpUrl = parseHttpUrl(rawHref);
+      if (httpUrl) {
+        handleExternalOrSameOriginHttp(event, rawHref, httpUrl, targetAttr, false);
+      }
+      return;
+    }
+
+    var externalBase = getExternalBaseUrl();
+    if (externalBase) {
+      try {
+        var resolvedExternal = new URL(rawHref, externalBase.href);
+        if (resolvedExternal.protocol === 'http:' || resolvedExternal.protocol === 'https:') {
+          if (targetAttr !== '_blank' && isPrimaryUnmodifiedClick(event)) {
+            event.preventDefault();
+            openExternalUrl(resolvedExternal.href);
+          }
+          return;
+        }
+      } catch (err) {}
+    }
+
+    event.preventDefault();
+    postBlocked(rawHref);
+  });
+
+  // Bubble-phase submit fallback so relative/same-origin/actionless <form> submissions are blocked
+  // on browsers without Navigation API and on target="_blank" forms while preserving SPA onSubmit
+  // handlers that call event.preventDefault() and in-document method="dialog" forms.
+  window.addEventListener('submit', function(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    var element = getTargetElement(event.target);
+    if (!element) {
+      return;
+    }
+    var form =
+      element.tagName && element.tagName.toUpperCase() === 'FORM'
+        ? element
+        : typeof element.closest === 'function'
+          ? element.closest('form')
+          : null;
+    if (!form || typeof form.getAttribute !== 'function') {
+      return;
+    }
+    var submitter = event.submitter;
+    var hasSubmitterMethod = Boolean(
+      submitter && typeof submitter.hasAttribute === 'function' && submitter.hasAttribute('formmethod')
+    );
+    var method = (
+      (hasSubmitterMethod ? submitter.getAttribute('formmethod') : form.getAttribute('method')) || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (method === 'dialog') {
+      return;
+    }
+    var hasSubmitterAction = Boolean(
+      submitter && typeof submitter.hasAttribute === 'function' && submitter.hasAttribute('formaction')
+    );
+    var rawAction = (
+      (hasSubmitterAction ? submitter.getAttribute('formaction') : form.getAttribute('action')) || ''
+    ).trim();
+
+    if (PROTOCOL_RELATIVE_RE.test(rawAction)) {
+      var protoActionUrl = parseHttpUrl('https:' + rawAction);
+      if (protoActionUrl && isSameSandboxOriginHttpUrl(protoActionUrl)) {
+        event.preventDefault();
+        postBlocked(rawAction);
+      }
+      return;
+    }
+
+    if (SCHEME_RE.test(rawAction)) {
+      var actionScheme = rawAction.slice(0, rawAction.indexOf(':') + 1).toLowerCase();
+      if (actionScheme === 'file:') {
+        event.preventDefault();
+        postBlocked(rawAction);
+        return;
+      }
+      if (actionScheme !== 'http:' && actionScheme !== 'https:') {
+        return;
+      }
+      var httpActionUrl = parseHttpUrl(rawAction);
+      if (httpActionUrl && isSameSandboxOriginHttpUrl(httpActionUrl)) {
+        event.preventDefault();
+        postBlocked(rawAction);
+      }
+      return;
+    }
+
+    var externalBase = getExternalBaseUrl();
+    if (externalBase) {
+      try {
+        var resolvedAction = new URL(rawAction, externalBase.href);
+        if (
+          (resolvedAction.protocol === 'http:' || resolvedAction.protocol === 'https:') &&
+          !isSameSandboxOriginHttpUrl(resolvedAction)
+        ) {
+          return;
+        }
+      } catch (err) {}
+    }
+
+    event.preventDefault();
+    postBlocked(rawAction);
+  });
+
+  // Defense-in-depth for cross-document relative navigations that bypass click/submit (for example
+  // programmatic form.submit() or clicks whose propagation was stopped without preventDefault).
+  if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+    window.navigation.addEventListener('navigate', function(event) {
+      if (
+        event.defaultPrevented ||
+        !event.cancelable ||
+        event.hashChange ||
+        event.downloadRequest ||
+        event.navigationType === 'reload'
+      ) {
+        return;
+      }
+      var dest = event.destination;
+      if (!dest || dest.sameDocument) {
+        return;
+      }
+      var destUrl = typeof dest.url === 'string' ? dest.url.trim() : '';
+      var isBlockedDest = false;
+      if (!destUrl || destUrl === 'about:blank' || destUrl === 'about:blank#blocked') {
+        isBlockedDest = true;
+      } else {
+        try {
+          var parsedDest = new URL(destUrl);
+          if (
+            parsedDest.protocol === 'file:' ||
+            ((parsedDest.protocol === 'http:' || parsedDest.protocol === 'https:') &&
+              isSameSandboxOriginHttpUrl(parsedDest)) ||
+            isCurrentBlobDocumentUrl(parsedDest)
+          ) {
+            isBlockedDest = true;
+          }
+        } catch (err) {
+          isBlockedDest = true;
+        }
+      }
+      if (!isBlockedDest) {
+        return;
+      }
+      event.preventDefault();
+      var sourceEl = event.sourceElement;
+      var reportedHref = '';
+      if (sourceEl && typeof sourceEl.getAttribute === 'function') {
+        reportedHref = (
+          sourceEl.getAttribute('formaction') ||
+          sourceEl.getAttribute('href') ||
+          sourceEl.getAttribute('action') ||
+          ''
+        ).trim();
+        if (!reportedHref && sourceEl.form && typeof sourceEl.form.getAttribute === 'function') {
+          reportedHref = (sourceEl.form.getAttribute('action') || '').trim();
+        }
+      }
+      if (
+        !reportedHref &&
+        destUrl &&
+        destUrl.charAt(0) !== ':' &&
+        destUrl.indexOf('blob:') !== 0 &&
+        destUrl !== 'about:blank' &&
+        destUrl !== 'about:blank#blocked'
+      ) {
+        reportedHref = destUrl;
+      }
+      postBlocked(reportedHref);
+    });
+  }
+})();</script>
+<script data-bard-client-injected="true" data-gemini-inline-edit="true">(function() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+  document.addEventListener('input', function(event) {
+    var target = event.target;
+    if (
+      target &&
+      (target.isContentEditable === true ||
+        (typeof target.hasAttribute === 'function' && target.hasAttribute('contenteditable')))
+    ) {
+      if (!document.documentElement) {
+        return;
+      }
+      var clonedDoc = document.cloneNode(true);
+      var injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      for (var i = 0; i < injectedScripts.length; i++) {
+        if (injectedScripts[i].parentNode) {
+          injectedScripts[i].parentNode.removeChild(injectedScripts[i]);
+        }
+      }
+      window.parent.postMessage(
+        {
+          type: 'inlineEdit',
+          html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+        },
+        '*'
+      );
+    }
+  });
+})();</script>
+<script data-bard-client-injected="true">(function() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+  var OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (var cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    var candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (var i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (err) {}
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0;
+  }
+
+  function hasTextSelection() {
+    var selection = typeof window.getSelection === 'function' ? window.getSelection() : null;
+    return Boolean(selection) && !selection.isCollapsed && String(selection.toString()).trim().length > 0;
+  }
+
+  function isPlainEscape(event) {
+    return event.key === 'Escape' &&
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      !event.isComposing && !event.repeat && event.keyCode !== 229;
+  }
+
+  var blockedOnCapture = false;
+  window.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') {
+      blockedOnCapture =
+        hasOpenOverlay() || isNonEmptySearchInput(event.target) || hasTextSelection();
+    }
+  }, { capture: true });
+
+  window.addEventListener('keydown', function(event) {
+    if (!isPlainEscape(event) || event.defaultPrevented || blockedOnCapture) {
+      return;
+    }
+    setTimeout(function() {
+      if (event.defaultPrevented) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'escapeKey' }, '*');
+      }
+    }, 0);
+  });
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trip Expense &amp; Settlement Sheet</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Load SheetJS (XLSX) for real Excel (.xlsx) workbook export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <!-- Load Inter font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    /* Tabular numbers for clean financial column alignment */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Custom subtle scrollbar for wide tables on mobile */
+    .table-scroll::-webkit-scrollbar {
+      height: 8px;
+      width: 8px;
+    }
+    .table-scroll::-webkit-scrollbar-track {
+      background: #f1f5f9;
+      border-radius: 9999px;
+    }
+    .table-scroll::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    .table-scroll::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.mx-auto{margin-left:auto;margin-right:auto}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-6{margin-bottom:1.5rem}.mb-8{margin-bottom:2rem}.ml-2{margin-left:0.5rem}.ml-4{margin-left:1rem}.mt-1{margin-top:0.25rem}.mt-1\.5{margin-top:0.375rem}.mt-3{margin-top:0.75rem}.mt-4{margin-top:1rem}.mt-5{margin-top:1.25rem}.mt-8{margin-top:2rem}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-3\.5{height:0.875rem}.h-4{height:1rem}.min-h-screen{min-height:100vh}.w-12{width:3rem}.w-24{width:6rem}.w-3\.5{width:0.875rem}.w-32{width:8rem}.w-36{width:9rem}.w-4{width:1rem}.w-40{width:10rem}.w-44{width:11rem}.w-full{width:100%}.min-w-\[210px\]{min-width:210px}.min-w-\[220px\]{min-width:220px}.min-w-\[640px\]{min-width:640px}.min-w-\[720px\]{min-width:720px}.max-w-7xl{max-width:80rem}.border-collapse{border-collapse:collapse}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;user-select:none}.list-disc{list-style-type:disc}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.divide-y > :not([hidden]) ~ :not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px * calc(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px * var(--tw-divide-y-reverse))}.divide-slate-100 > :not([hidden]) ~ :not([hidden]){--tw-divide-opacity:1;border-color:rgb(241 245 249 / var(--tw-divide-opacity, 1))}.self-start{align-self:flex-start}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-md{border-radius:0.375rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-t-2{border-top-width:2px}.border-amber-200{--tw-border-opacity:1;border-color:rgb(253 230 138 / var(--tw-border-opacity, 1))}.border-emerald-200{--tw-border-opacity:1;border-color:rgb(167 243 208 / var(--tw-border-opacity, 1))}.border-slate-100{--tw-border-opacity:1;border-color:rgb(241 245 249 / var(--tw-border-opacity, 1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-slate-200\/80{border-color:rgb(226 232 240 / 0.8)}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225 / var(--tw-border-opacity, 1))}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77 / var(--tw-border-opacity, 1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235 / var(--tw-bg-opacity, 1))}.bg-emerald-100\/80{background-color:rgb(209 250 229 / 0.8)}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.bg-emerald-50\/80{background-color:rgb(236 253 245 / 0.8)}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-100\/90{background-color:rgb(241 245 249 / 0.9)}.bg-slate-200\/60{background-color:rgb(226 232 240 / 0.6)}.bg-slate-200\/70{background-color:rgb(226 232 240 / 0.7)}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.bg-slate-50\/40{background-color:rgb(248 250 252 / 0.4)}.bg-slate-50\/70{background-color:rgb(248 250 252 / 0.7)}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-slate-50\/80{background-color:rgb(248 250 252 / 0.8)}.bg-amber-50\/40{background-color:rgb(255 251 235 / 0.4)}.p-2\.5{padding:0.625rem}.p-3{padding:0.75rem}.p-4{padding:1rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-5{padding-top:1.25rem;padding-bottom:1.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.pl-5{padding-left:1.25rem}.pt-4{padding-top:1rem}.text-left{text-align:left}.text-center{text-align:center}.text-right{text-align:right}.font-mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace}.text-2xl{font-size:1.5rem;line-height:2rem}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.tracking-tight{letter-spacing:-0.025em}.tracking-wider{letter-spacing:0.05em}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14 / var(--tw-text-opacity, 1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-emerald-800{--tw-text-opacity:1;color:rgb(6 95 70 / var(--tw-text-opacity, 1))}.text-emerald-900{--tw-text-opacity:1;color:rgb(6 78 59 / var(--tw-text-opacity, 1))}.text-rose-600{--tw-text-opacity:1;color:rgb(225 29 72 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.selection\:bg-emerald-100 *::selection{--tw-bg-opacity:1;background-color:rgb(209 250 229 / var(--tw-bg-opacity, 1))}.selection\:text-emerald-900 *::selection{--tw-text-opacity:1;color:rgb(6 78 59 / var(--tw-text-opacity, 1))}.selection\:bg-emerald-100::selection{--tw-bg-opacity:1;background-color:rgb(209 250 229 / var(--tw-bg-opacity, 1))}.selection\:text-emerald-900::selection{--tw-text-opacity:1;color:rgb(6 78 59 / var(--tw-text-opacity, 1))}.hover\:bg-emerald-700:hover{--tw-bg-opacity:1;background-color:rgb(4 120 87 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200\/60:hover{background-color:rgb(226 232 240 / 0.6)}.hover\:bg-slate-50:hover{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-900:hover{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-50\/80:hover{background-color:rgb(248 250 252 / 0.8)}.hover\:text-rose-600:hover{--tw-text-opacity:1;color:rgb(225 29 72 / var(--tw-text-opacity, 1))}.hover\:text-slate-700:hover{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.hover\:text-slate-800:hover{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.focus\:border-emerald-500:focus{--tw-border-opacity:1;border-color:rgb(16 185 129 / var(--tw-border-opacity, 1))}.focus\:border-emerald-600:focus{--tw-border-opacity:1;border-color:rgb(5 150 105 / var(--tw-border-opacity, 1))}.focus\:bg-white:focus{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.active\:scale-\[0\.99\]:active{--tw-scale-x:0.99;--tw-scale-y:0.99;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@media (min-width: 640px){.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-center{align-items:center}.sm\:justify-between{justify-content:space-between}.sm\:gap-3{gap:0.75rem}.sm\:self-auto{align-self:auto}.sm\:p-4{padding:1rem}.sm\:p-5{padding:1.25rem}.sm\:p-6{padding:1.5rem}.sm\:px-4{padding-left:1rem;padding-right:1rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:py-8{padding-top:2rem;padding-bottom:2rem}.sm\:text-2xl{font-size:1.5rem;line-height:2rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}}@media (min-width: 1024px){.lg\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.lg\:grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}.lg\:flex-row{flex-direction:row}.lg\:items-center{align-items:center}.lg\:justify-between{justify-content:space-between}.lg\:px-8{padding-left:2rem;padding-right:2rem}.lg\:text-3xl{font-size:1.875rem;line-height:2.25rem}}</style></head>
+<body class="bg-slate-50 text-slate-800 min-h-screen antialiased selection:bg-emerald-100 selection:text-emerald-900">
+  <!-- Main App Container -->
+  <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8">
+
+    <!-- Top Header & Actions -->
+    <header class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 sm:p-6 mb-6">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 mb-2">
+            <span>Read-Only Sheet · Settlement View</span>
+          </div>
+          <h1 class="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 tracking-tight">
+            Trip Expense &amp; Settlement Sheet
+          </h1>
+          <p class="text-xs sm:text-sm text-slate-500 mt-1">
+            Locked read-only view of trip expenses, person-wise payments, split settlement, and budget comparison. Export anytime to Excel (<code class="text-slate-700 font-medium">.xlsx</code>) or CSV.
+          </p>
+        </div>
+
+        <!-- Export Buttons (Editing and row mutation controls removed for read-only mode) -->
+        <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+          <button id="btnExportCsv" type="button" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-700 border border-slate-300 shadow-2xs transition cursor-pointer">
+            <svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+            </svg>
+            <span>Export CSV</span>
+          </button>
+
+          <button id="btnExportXlsx" type="button" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white shadow-sm transition cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+            </svg>
+            <span>Download Excel (.xlsx)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- View Mode Switcher Tabs -->
+      <div class="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-2" role="tablist" aria-label="Sheet Views">
+        <button id="tabExpenses" type="button" role="tab" aria-selected="true" class="px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 text-white shadow-2xs transition cursor-pointer">
+          Expenses &amp; Settlement
+        </button>
+        <button id="tabBudget" type="button" role="tab" aria-selected="false" class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer">
+          Budget Sheet
+        </button>
+      </div>
+
+      <!-- Status / Notification Banner (avoids alert()) -->
+      <div id="statusBanner" class="mt-4 px-4 py-2.5 rounded-xl text-sm font-medium border flex items-center justify-between bg-emerald-50 text-emerald-800 border-emerald-200">
+        <span id="statusText">Saved updated HTML file with your edited prices baked into the code.</span>
+        <button id="btnDismissStatus" type="button" class="text-xs underline ml-4 cursor-pointer">Dismiss</button>
+      </div>
+    </header>
+
+    <!-- Summary Cards Row -->
+    <section aria-label="Expense Summary" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Grand Total Paid</p>
+        <p id="cardGrandTotal" class="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">107,456</p>
+        <p id="cardSheetCheck" class="text-xs text-emerald-700 mt-1.5 font-medium">Current computed total: 107,456</p>
+      </div>
+
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Nilu Total Paid</p>
+        <p id="cardNiluTotal" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">50,923</p>
+        <p id="cardNiluCount" class="text-xs text-slate-500 mt-1.5">8 recorded items</p>
+      </div>
+
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Tikka Total Paid</p>
+        <p id="cardTikkaTotal" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">47,533</p>
+        <p id="cardTikkaCount" class="text-xs text-slate-500 mt-1.5">11 recorded items</p>
+      </div>
+
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Upul &amp; Isuru Paid</p>
+        <p id="cardUpulIsuruTotal" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">9,000</p>
+        <p id="cardUpulIsuruSub" class="text-xs text-slate-500 mt-1.5">Upul: 8,000 · Isuru: 1,000</p>
+      </div>
+    </section>
+
+    <!-- Main Spreadsheet Table Card (Read-Only) -->
+    <section aria-label="Itemized Expense Table" class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden mb-6">
+      <div class="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-slate-50/70">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold text-slate-900">Itemized Expenses</h2>
+          <p class="text-xs text-slate-500">All amounts and descriptions are locked in read-only mode.</p>
+        </div>
+        <div class="text-xs text-slate-500 flex items-center gap-3">
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-700 font-medium">
+            <svg class="w-3.5 h-3.5 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+            </svg>
+            Read-Only
+          </span>
+        </div>
+      </div>
+
+      <div class="table-scroll overflow-x-auto">
+        <table id="expenseTable" class="w-full text-left border-collapse min-w-[720px]">
+          <thead>
+            <tr class="bg-slate-100/90 border-b border-slate-200 text-slate-700 text-xs sm:text-sm font-semibold">
+              <th class="py-3 px-3 sm:px-4 w-12 text-center">#</th>
+              <th class="py-3 px-3 sm:px-4 min-w-[210px]">Item</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Nilu</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Tikka</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Upul</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-32">Isuru</th>
+              <th class="py-3 px-3 sm:px-4 text-right w-36 bg-slate-200/60">Row Total</th>
+            </tr>
+          </thead>
+          <tbody id="expenseTableBody" class="divide-y divide-slate-100 text-sm"><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">1</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Vegetable</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 1 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 1 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 1 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 1 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">3,100</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">2</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Coconut oil / eggs</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 2 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 2 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 2 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 2 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">3,600</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">3</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Kells</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 3 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 3 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 3 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 3 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">14,282</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">4</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Meat - Chicken</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 4 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 4 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 4 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 4 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">3,700</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">5</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Carawale</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 5 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 5 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 5 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 5 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">450</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">6</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Pork</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 6 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 6 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 6 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 6 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">3,000</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">7</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Sand them</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 7 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 7 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 7 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 7 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">7,000</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">8</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Gregary</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 8 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 8 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 8 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 8 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">1,500</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">9</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Tea</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 9 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 9 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 9 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 9 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">5,400</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">10</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Charide</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 10 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 10 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 10 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 10 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">1,235</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">11</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Guava</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 11 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 11 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 11 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 11 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">850</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">12</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Lunch</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 12 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 12 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 12 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 12 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">5,500</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">13</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Higlus</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 13 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 13 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 13 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 13 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">1,300</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">14</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Horson Ph</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 14 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 14 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 14 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 14 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">3,776</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">15</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Tea (2)</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 15 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 15 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 15 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 15 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">840</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">16</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Buglaw Stay</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 16 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 16 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 16 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 16 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">3,000</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">17</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Kells - fruit</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 17 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 17 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 17 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 17 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">5,163</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">18</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Bread</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 18 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 18 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 18 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 18 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">1,076</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">19</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Lunch 1st day (Sh...)</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 19 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 19 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 19 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 19 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">3,150</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">20</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Kells - 1st day</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 20 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 20 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 20 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 20 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">14,163</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">21</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Lunch</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 21 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 21 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 21 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 21 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">5,550</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">22</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Lunch 1st (2)</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 22 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 22 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 22 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 22 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">11,517</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none">23</td><td class="py-3 px-3 sm:px-4 font-medium text-slate-800">Kells 3rd day</td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 23 nilu price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 23 tikka price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 23 upul price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-1.5 px-2"><input type="text" inputmode="decimal" placeholder="—" aria-label="Row 23 isuru price" class="w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums"></td><td class="py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell">8,304</td></tr></tbody>
+          <tfoot>
+            <!-- Column Totals Row -->
+            <tr id="columnTotalsRow" class="bg-emerald-50/80 border-t-2 border-slate-300 font-bold text-slate-900 text-sm tabular-nums">
+              <td class="py-3.5 px-3 text-center text-xs text-slate-500">Σ</td>
+              <td class="py-3.5 px-4">Total Paid (By Person)</td>
+              <td id="totalNilu" class="py-3.5 px-4 text-right">50,923</td>
+              <td id="totalTikka" class="py-3.5 px-4 text-right">47,533</td>
+              <td id="totalUpul" class="py-3.5 px-4 text-right">8,000</td>
+              <td id="totalIsuru" class="py-3.5 px-4 text-right">1,000</td>
+              <td id="grandTotalCell" class="py-3.5 px-4 text-right bg-emerald-100/80 text-emerald-900">107,456</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <!-- Custom Division & Settlement Section (Read-Only) -->
+    <section aria-label="Expense Division and Settlement" class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+      <!-- Division & Settlement Table -->
+      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 sm:p-6">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-slate-900">Expense Division &amp; Settlement</h2>
+            <p class="text-xs text-slate-500">Isuru is set to 20,000; Nilu, Tikka &amp; Upul split the rest equally</p>
+          </div>
+          <span class="text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums" id="isuruFixedBadge">Isuru Share: 20,000</span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                <th class="py-2 px-2 text-left">Person</th>
+                <th class="py-2 px-2 text-right">Total Paid</th>
+                <th class="py-2 px-2 text-right">Your Share</th>
+                <th class="py-2 px-2 text-right">Balance (Paid - Share)</th>
+              </tr>
+            </thead>
+            <tbody id="settlementBody" class="divide-y divide-slate-100 tabular-nums"><tr class="hover:bg-slate-50"><td class="py-2.5 px-2 font-medium text-slate-800">Isuru (Fixed)</td><td class="py-2.5 px-2 text-right text-slate-700">1,000</td><td class="py-2.5 px-2 text-right font-semibold text-slate-800">20,000</td><td class="py-2.5 px-2 text-right font-semibold text-rose-600">-19,000</td></tr><tr class="hover:bg-slate-50"><td class="py-2.5 px-2 font-medium text-slate-800">Nilu (1/3 of rest)</td><td class="py-2.5 px-2 text-right text-slate-700">50,923</td><td class="py-2.5 px-2 text-right font-semibold text-slate-800">29,152</td><td class="py-2.5 px-2 text-right font-semibold text-emerald-700">+21,771</td></tr><tr class="hover:bg-slate-50"><td class="py-2.5 px-2 font-medium text-slate-800">Tikka (1/3 of rest)</td><td class="py-2.5 px-2 text-right text-slate-700">47,533</td><td class="py-2.5 px-2 text-right font-semibold text-slate-800">29,152</td><td class="py-2.5 px-2 text-right font-semibold text-emerald-700">+18,381</td></tr><tr class="hover:bg-slate-50"><td class="py-2.5 px-2 font-medium text-slate-800">Upul (1/3 of rest)</td><td class="py-2.5 px-2 text-right text-slate-700">8,000</td><td class="py-2.5 px-2 text-right font-semibold text-slate-800">29,152</td><td class="py-2.5 px-2 text-right font-semibold text-rose-600">-21,152</td></tr><tr class="border-t-2 border-slate-200 bg-slate-50 font-bold text-slate-900">
+        <td class="py-2.5 px-2">Total</td>
+        <td class="py-2.5 px-2 text-right">107,456</td>
+        <td class="py-2.5 px-2 text-right">107,456</td>
+        <td class="py-2.5 px-2 text-right text-slate-600">0</td>
+      </tr></tbody>
+          </table>
+        </div>
+        <p class="text-xs text-slate-500 mt-3">
+          <span class="font-semibold text-emerald-700">Positive balance (+):</span> Paid more than share (to receive).
+          <span class="font-semibold text-rose-600 ml-2">Negative balance (-):</span> Paid less than share (to pay).
+        </p>
+      </div>
+
+      <!-- Division Rules & Transcription Notes -->
+      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 sm:p-6">
+        <h2 class="text-base sm:text-lg font-bold text-slate-900 mb-2">Division Rules &amp; Notes</h2>
+        <p class="text-xs text-slate-500 mb-3">
+          How expenses and division rules are applied in this sheet:
+        </p>
+        <ul class="space-y-2 text-xs sm:text-sm text-slate-600 list-disc pl-5">
+          <li>
+            <strong>Bungalow Rent Excluded:</strong> Bungalow rent is not included in the expenses, keeping Nilu's paid total at <span class="font-semibold text-slate-800 tabular-nums">50,923</span> and the grand total at <span class="font-semibold text-slate-800 tabular-nums">107,456</span>.
+          </li>
+          <li>
+            <strong>Isuru Fixed Share:</strong> Isuru's share is locked at <span class="font-semibold text-slate-800 tabular-nums">20,000</span> (capped automatically if the grand total is smaller).
+          </li>
+          <li>
+            <strong>Equal 3-Way Remainder:</strong> After deducting Isuru's <span class="tabular-nums">20,000</span> share from the grand total (<span class="tabular-nums">107,456 - 20,000 = 87,456</span>), <strong>Nilu</strong>, <strong>Tikka</strong>, and <strong>Upul</strong> each take an equal one-third share (<span class="font-semibold text-slate-800 tabular-nums">29,152</span> each).
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Dedicated Budget Sheet View (Read-Only) -->
+    <section id="budgetViewSection" aria-label="Budget Sheet" class="hidden bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden mb-8">
+      <div class="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50/70">
+        <div>
+          <h2 class="text-base sm:text-lg font-bold text-slate-900">Budget Sheet (Planned vs. Actual)</h2>
+          <p class="text-xs text-slate-500">Read-only comparison of planned budget amounts against actual spending.</p>
+        </div>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-700 text-xs font-medium self-start sm:self-auto">
+          <svg class="w-3.5 h-3.5 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+          </svg>
+          Read-Only
+        </span>
+      </div>
+
+      <!-- Budget KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 sm:p-6 bg-slate-50/40 border-b border-slate-100">
+        <div class="bg-white border border-slate-200 rounded-xl p-4">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Planned Budget</p>
+          <p id="budgetTotalPlanned" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">110,000</p>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-xl p-4">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Actual Spent</p>
+          <p id="budgetTotalActual" class="text-2xl font-bold text-slate-900 tabular-nums mt-1">107,456</p>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-xl p-4">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Remaining / Variance</p>
+          <p id="budgetTotalVariance" class="text-2xl font-bold tabular-nums mt-1 text-emerald-700">+2,544</p>
+        </div>
+      </div>
+
+      <div class="table-scroll overflow-x-auto">
+        <table class="w-full text-left border-collapse min-w-[640px]">
+          <thead>
+            <tr class="bg-slate-100/90 border-b border-slate-200 text-slate-700 text-xs sm:text-sm font-semibold">
+              <th class="py-3 px-4 w-12 text-center">#</th>
+              <th class="py-3 px-4 min-w-[220px]">Budget Category / Item</th>
+              <th class="py-3 px-4 text-right w-40">Planned Budget</th>
+              <th class="py-3 px-4 text-right w-40">Actual Spent</th>
+              <th class="py-3 px-4 text-right w-44">Variance (Budget - Actual)</th>
+            </tr>
+          </thead>
+          <tbody id="budgetTableBody" class="divide-y divide-slate-100 text-sm tabular-nums"><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-4 text-center text-xs text-slate-400 font-medium">1</td><td class="py-3 px-4 font-medium text-slate-800">Food, Groceries &amp; Beverages</td><td class="py-3 px-4 text-right text-slate-800 tabular-nums">55,000</td><td class="py-3 px-4 text-right text-slate-700 tabular-nums">71,423</td><td class="py-3 px-4 text-right font-semibold text-rose-600">-16,423</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-4 text-center text-xs text-slate-400 font-medium">2</td><td class="py-3 px-4 font-medium text-slate-800">Meals, Lunch &amp; Dining</td><td class="py-3 px-4 text-right text-slate-800 tabular-nums">35,000</td><td class="py-3 px-4 text-right text-slate-700 tabular-nums">33,033</td><td class="py-3 px-4 text-right font-semibold text-emerald-700">+1,967</td></tr><tr class="hover:bg-slate-50/80 transition-colors"><td class="py-3 px-4 text-center text-xs text-slate-400 font-medium">3</td><td class="py-3 px-4 font-medium text-slate-800">Stay &amp; Other Trip Items</td><td class="py-3 px-4 text-right text-slate-800 tabular-nums">20,000</td><td class="py-3 px-4 text-right text-slate-700 tabular-nums">3,000</td><td class="py-3 px-4 text-right font-semibold text-emerald-700">+17,000</td></tr></tbody>
+          <tfoot>
+            <tr class="bg-emerald-50/80 border-t-2 border-slate-300 font-bold text-slate-900 text-sm tabular-nums">
+              <td class="py-3.5 px-4 text-center text-xs text-slate-500">Σ</td>
+              <td class="py-3.5 px-4">Budget Totals</td>
+              <td id="footBudgetPlanned" class="py-3.5 px-4 text-right">110,000</td>
+              <td id="footBudgetActual" class="py-3.5 px-4 text-right">107,456</td>
+              <td id="footBudgetVariance" class="py-3.5 px-4 text-right text-emerald-800">+2,544</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <!-- Bottom Small Admin Unlock & Code Save Bar -->
+    <footer class="mt-8 pt-4 border-t border-slate-200/80 flex flex-col gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <span>Trip Expense &amp; Settlement Sheet · Static HTML Snapshot</span>
+
+        <!-- Compact Admin Toggle & Password Input -->
+        <div id="adminGate" class="flex flex-wrap items-center gap-1.5">
+          <button id="btnAdminToggle" type="button" class="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-500 hover:text-slate-700 hover:bg-slate-200/60 border border-slate-200/80 transition cursor-pointer">
+            Admin
+          </button>
+
+          <div id="adminAuthBox" class="flex items-center gap-1.5 hidden">
+            <input id="adminPasswordInput" type="password" inputmode="numeric" autocomplete="off" placeholder="Passcode" aria-label="Admin password" class="w-24 px-2 py-1 rounded-lg text-xs text-slate-700 bg-white border border-slate-300 focus:border-emerald-500 focus:outline-none">
+            <button id="btnAdminUnlock" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer">
+              Unlock
+            </button>
+          </div>
+
+          <div id="adminActiveControls" class="flex flex-wrap items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
+              Price Edit ON
+            </span>
+            <button id="btnDownloadUpdatedHtml" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer">
+              Save Updated HTML
+            </button>
+            <button id="btnCopyUpdatedHtml" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 transition cursor-pointer">
+              Copy HTML Code
+            </button>
+            <button id="btnAdminLock" type="button" class="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-500 hover:text-rose-600 transition cursor-pointer">
+              Lock
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Code Export Drawer (visible when admin copies/saves code) -->
+      <div id="codeExportDrawer" class="bg-white border border-slate-200 rounded-xl p-3 sm:p-4 shadow-2xs">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <p class="text-xs font-semibold text-slate-700">
+            Updated HTML Source (with your edited prices saved in <code class="text-slate-900">ITEMS</code>)
+          </p>
+          <button id="btnCloseCodeDrawer" type="button" class="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer">
+            Hide
+          </button>
+        </div>
+        <textarea id="updatedHtmlTextarea" rows="7" readonly="" aria-label="Updated HTML source code" class="w-full text-[11px] font-mono bg-slate-50 text-slate-700 border border-slate-200 rounded-lg p-2.5 focus:outline-none"></textarea>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. DATA & CONFIGURATION (Prices can be edited when Admin is unlocked)
+    // =========================================================================
+    const ADMIN_PASSCODE = "1984";
+
+    let itemsData = [
+      { id: 1, item: "Vegetable", nilu: null, tikka: 3100, upul: null, isuru: null },
+      { id: 2, item: "Coconut oil / eggs", nilu: null, tikka: 3600, upul: null, isuru: null },
+      { id: 3, item: "Kells", nilu: null, tikka: 14282, upul: null, isuru: null },
+      { id: 4, item: "Meat - Chicken", nilu: null, tikka: null, upul: 3700, isuru: null },
+      { id: 5, item: "Carawale", nilu: null, tikka: null, upul: 450, isuru: null },
+      { id: 6, item: "Pork", nilu: null, tikka: null, upul: 3000, isuru: null },
+      { id: 7, item: "Sand them", nilu: null, tikka: 7000, upul: null, isuru: null },
+      { id: 8, item: "Gregary", nilu: null, tikka: 1500, upul: null, isuru: null },
+      { id: 9, item: "Tea", nilu: null, tikka: 5400, upul: null, isuru: null },
+      { id: 10, item: "Charide", nilu: null, tikka: 1235, upul: null, isuru: null },
+      { id: 11, item: "Guava", nilu: null, tikka: null, upul: 850, isuru: null },
+      { id: 12, item: "Lunch", nilu: null, tikka: 5500, upul: null, isuru: null },
+      { id: 13, item: "Higlus", nilu: null, tikka: 1300, upul: null, isuru: null },
+      { id: 14, item: "Horson Ph", nilu: null, tikka: 3776, upul: null, isuru: null },
+      { id: 15, item: "Tea (2)", nilu: null, tikka: 840, upul: null, isuru: null },
+      { id: 16, item: "Buglaw Stay", nilu: 2000, tikka: null, upul: null, isuru: 1000 },
+      { id: 17, item: "Kells - fruit", nilu: 5163, tikka: null, upul: null, isuru: null },
+      { id: 18, item: "Bread", nilu: 1076, tikka: null, upul: null, isuru: null },
+      { id: 19, item: "Lunch 1st day (Sh...)", nilu: 3150, tikka: null, upul: null, isuru: null },
+      { id: 20, item: "Kells - 1st day", nilu: 14163, tikka: null, upul: null, isuru: null },
+      { id: 21, item: "Lunch", nilu: 5550, tikka: null, upul: null, isuru: null },
+      { id: 22, item: "Lunch 1st (2)", nilu: 11517, tikka: null, upul: null, isuru: null },
+      { id: 23, item: "Kells 3rd day", nilu: 8304, tikka: null, upul: null, isuru: null }
+    ];
+
+    let isAdminUnlocked = false;
+
+    // Isuru has a fixed share of 20,000; Nilu, Tikka, and Upul split the remainder equally
+    const FIXED_ISURU_SHARE = 20000;
+
+    // Planned budget categories (actuals are derived from itemized expenses)
+    const BUDGET_PLANS = Object.freeze([
+      Object.freeze({ id: 1, category: "Food, Groceries & Beverages", planned: 55000 }),
+      Object.freeze({ id: 2, category: "Meals, Lunch & Dining",       planned: 35000 }),
+      Object.freeze({ id: 3, category: "Stay & Other Trip Items",     planned: 20000 })
+    ]);
+
+    // =========================================================================
+    // 2. FORMATTING & CALCULATION HELPERS
+    // =========================================================================
+    function formatNumber(num) {
+      if (num === null || num === undefined || num === "" || Number.isNaN(Number(num))) {
+        return "—";
+      }
+      return Number(num).toLocaleString("en-US", { maximumFractionDigits: 2 });
+    }
+
+    function formatZeroNumber(num) {
+      const n = Number(num) || 0;
+      return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    }
+
+    function parsePriceInput(raw) {
+      if (raw === null || raw === undefined) return null;
+      const cleaned = String(raw).replace(/,/g, "").trim();
+      if (cleaned === "" || cleaned === "—") return null;
+      const val = Number(cleaned);
+      return Number.isFinite(val) ? val : null;
+    }
+
+    function showStatus(message, type = "success") {
+      const banner = document.getElementById("statusBanner");
+      const text = document.getElementById("statusText");
+      banner.classList.remove(
+        "hidden",
+        "bg-emerald-50", "text-emerald-800", "border-emerald-200",
+        "bg-amber-50", "text-amber-800", "border-amber-200",
+        "bg-rose-50", "text-rose-800", "border-rose-200"
+      );
+
+      if (type === "error") {
+        banner.classList.add("bg-rose-50", "text-rose-800", "border-rose-200");
+      } else if (type === "warn") {
+        banner.classList.add("bg-amber-50", "text-amber-800", "border-amber-200");
+      } else {
+        banner.classList.add("bg-emerald-50", "text-emerald-800", "border-emerald-200");
+      }
+
+      text.textContent = message;
+    }
+
+    function hideStatus() {
+      document.getElementById("statusBanner").classList.add("hidden");
+    }
+
+    function computeTotals() {
+      let nilu = 0, tikka = 0, upul = 0, isuru = 0;
+      let niluCount = 0, tikkaCount = 0, upulCount = 0, isuruCount = 0;
+
+      for (const row of itemsData) {
+        if (typeof row.nilu === "number") { nilu += row.nilu; niluCount++; }
+        if (typeof row.tikka === "number") { tikka += row.tikka; tikkaCount++; }
+        if (typeof row.upul === "number") { upul += row.upul; upulCount++; }
+        if (typeof row.isuru === "number") { isuru += row.isuru; isuruCount++; }
+      }
+
+      const grandTotal = nilu + tikka + upul + isuru;
+
+      const isuruShare = Math.min(grandTotal, Math.max(0, FIXED_ISURU_SHARE));
+      const remainingForThree = Math.max(0, grandTotal - isuruShare);
+      const equalThreeShare = remainingForThree / 3;
+
+      const shares = {
+        isuru: isuruShare,
+        nilu: equalThreeShare,
+        tikka: equalThreeShare,
+        upul: equalThreeShare
+      };
+
+      return {
+        nilu, tikka, upul, isuru, grandTotal,
+        niluCount, tikkaCount, upulCount, isuruCount,
+        isuruShare, remainingForThree, equalThreeShare, shares
+      };
+    }
+
+    function computeBudgetLines() {
+      let foodActual = 0;
+      let mealsActual = 0;
+      let stayOtherActual = 0;
+
+      for (const row of itemsData) {
+        const rowSum = (row.nilu || 0) + (row.tikka || 0) + (row.upul || 0) + (row.isuru || 0);
+        const name = (row.item || "").toLowerCase();
+        if (name.includes("lunch") || name.includes("tea") || name.includes("bread")) {
+          mealsActual += rowSum;
+        } else if (name.includes("stay") || name.includes("buglaw")) {
+          stayOtherActual += rowSum;
+        } else {
+          foodActual += rowSum;
+        }
+      }
+
+      const actualByIndex = [foodActual, mealsActual, stayOtherActual];
+      return BUDGET_PLANS.map((plan, idx) => ({
+        id: plan.id,
+        category: plan.category,
+        planned: Number(plan.planned) || 0,
+        actual: actualByIndex[idx] !== undefined ? actualByIndex[idx] : 0
+      }));
+    }
+
+    // =========================================================================
+    // 3. RENDERING FUNCTIONS (Read-only by default, price inputs when unlocked)
+    // =========================================================================
+    function renderTable() {
+      const tbody = document.getElementById("expenseTableBody");
+      tbody.innerHTML = "";
+
+      itemsData.forEach((row, index) => {
+        const rowSum =
+          (row.nilu || 0) +
+          (row.tikka || 0) +
+          (row.upul || 0) +
+          (row.isuru || 0);
+
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-50/80 transition-colors";
+
+        const tdIdx = document.createElement("td");
+        tdIdx.className = "py-3 px-3 sm:px-4 text-center text-xs text-slate-400 font-medium tabular-nums select-none";
+        tdIdx.textContent = index + 1;
+        tr.appendChild(tdIdx);
+
+        const tdItem = document.createElement("td");
+        tdItem.className = "py-3 px-3 sm:px-4 font-medium text-slate-800";
+        tdItem.textContent = row.item;
+        tr.appendChild(tdItem);
+
+        const cols = ["nilu", "tikka", "upul", "isuru"];
+        cols.forEach((colKey) => {
+          const td = document.createElement("td");
+          const val = row[colKey];
+
+          if (isAdminUnlocked) {
+            td.className = "py-1.5 px-2";
+            const input = document.createElement("input");
+            input.type = "text";
+            input.inputMode = "decimal";
+            input.value = val !== null && val !== undefined ? formatZeroNumber(val) : "";
+            input.placeholder = "—";
+            input.setAttribute("aria-label", `Row ${index + 1} ${colKey} price`);
+            input.className =
+              "w-full px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 focus:border-emerald-600 focus:bg-white focus:outline-none text-right text-slate-900 font-medium tabular-nums";
+
+            input.addEventListener("focus", (e) => {
+              e.target.value = row[colKey] !== null && row[colKey] !== undefined ? String(row[colKey]) : "";
+              e.target.select();
+            });
+
+            input.addEventListener("input", (e) => {
+              row[colKey] = parsePriceInput(e.target.value);
+              updateRowTotalCell(tr, row);
+              updateAllSummaries();
+            });
+
+            input.addEventListener("blur", (e) => {
+              const parsed = parsePriceInput(e.target.value);
+              row[colKey] = parsed;
+              e.target.value = parsed !== null ? formatZeroNumber(parsed) : "";
+              updateRowTotalCell(tr, row);
+              updateAllSummaries();
+            });
+
+            td.appendChild(input);
+          } else {
+            td.className = `py-3 px-3 sm:px-4 text-right tabular-nums ${
+              val !== null ? "text-slate-800 font-medium" : "text-slate-300"
+            }`;
+            td.textContent = formatNumber(val);
+          }
+
+          tr.appendChild(td);
+        });
+
+        const tdRowTotal = document.createElement("td");
+        tdRowTotal.className =
+          "py-3 px-3 sm:px-4 text-right font-semibold text-slate-800 bg-slate-50/80 tabular-nums row-total-cell";
+        tdRowTotal.textContent = rowSum > 0 ? formatZeroNumber(rowSum) : "0";
+        tr.appendChild(tdRowTotal);
+
+        tbody.appendChild(tr);
+      });
+
+      updateAllSummaries();
+    }
+
+    function updateRowTotalCell(tr, row) {
+      const rowSum =
+        (row.nilu || 0) +
+        (row.tikka || 0) +
+        (row.upul || 0) +
+        (row.isuru || 0);
+      const cell = tr.querySelector(".row-total-cell");
+      if (cell) {
+        cell.textContent = rowSum > 0 ? formatZeroNumber(rowSum) : "0";
+      }
+    }
+
+    function updateAllSummaries() {
+      const t = computeTotals();
+
+      // Footer cells
+      document.getElementById("totalNilu").textContent = formatZeroNumber(t.nilu);
+      document.getElementById("totalTikka").textContent = formatZeroNumber(t.tikka);
+      document.getElementById("totalUpul").textContent = formatZeroNumber(t.upul);
+      document.getElementById("totalIsuru").textContent = formatZeroNumber(t.isuru);
+      document.getElementById("grandTotalCell").textContent = formatZeroNumber(t.grandTotal);
+
+      // Top summary cards
+      document.getElementById("cardGrandTotal").textContent = formatZeroNumber(t.grandTotal);
+      const checkEl = document.getElementById("cardSheetCheck");
+      checkEl.textContent = `Current computed total: ${formatZeroNumber(t.grandTotal)}`;
+      checkEl.className = "text-xs text-emerald-700 mt-1.5 font-medium";
+
+      document.getElementById("cardNiluTotal").textContent = formatZeroNumber(t.nilu);
+      document.getElementById("cardNiluCount").textContent = `${t.niluCount} recorded items`;
+
+      document.getElementById("cardTikkaTotal").textContent = formatZeroNumber(t.tikka);
+      document.getElementById("cardTikkaCount").textContent = `${t.tikkaCount} recorded items`;
+
+      document.getElementById("cardUpulIsuruTotal").textContent = formatZeroNumber(t.upul + t.isuru);
+      document.getElementById("cardUpulIsuruSub").textContent =
+        `Upul: ${formatZeroNumber(t.upul)} · Isuru: ${formatZeroNumber(t.isuru)}`;
+
+      renderSettlementTable(t);
+      renderBudgetTable();
+    }
+
+    function renderBudgetTable() {
+      const tbody = document.getElementById("budgetTableBody");
+      if (!tbody) return;
+      tbody.innerHTML = "";
+
+      const lines = computeBudgetLines();
+      let sumPlanned = 0;
+      let sumActual = 0;
+
+      lines.forEach((line, idx) => {
+        const planned = Number(line.planned) || 0;
+        const actual = Number(line.actual) || 0;
+        const variance = planned - actual;
+        sumPlanned += planned;
+        sumActual += actual;
+
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-50/80 transition-colors";
+
+        const tdIdx = document.createElement("td");
+        tdIdx.className = "py-3 px-4 text-center text-xs text-slate-400 font-medium";
+        tdIdx.textContent = idx + 1;
+        tr.appendChild(tdIdx);
+
+        const tdCat = document.createElement("td");
+        tdCat.className = "py-3 px-4 font-medium text-slate-800";
+        tdCat.textContent = line.category;
+        tr.appendChild(tdCat);
+
+        const tdPlanned = document.createElement("td");
+        tdPlanned.className = "py-3 px-4 text-right text-slate-800 tabular-nums";
+        tdPlanned.textContent = formatZeroNumber(planned);
+        tr.appendChild(tdPlanned);
+
+        const tdActual = document.createElement("td");
+        tdActual.className = "py-3 px-4 text-right text-slate-700 tabular-nums";
+        tdActual.textContent = formatZeroNumber(actual);
+        tr.appendChild(tdActual);
+
+        const tdVar = document.createElement("td");
+        tdVar.className = `py-3 px-4 text-right font-semibold ${
+          variance < 0 ? "text-rose-600" : "text-emerald-700"
+        }`;
+        tdVar.textContent = (variance > 0 ? "+" : "") + formatZeroNumber(variance);
+        tr.appendChild(tdVar);
+
+        tbody.appendChild(tr);
+      });
+
+      const totalVariance = sumPlanned - sumActual;
+      document.getElementById("budgetTotalPlanned").textContent = formatZeroNumber(sumPlanned);
+      document.getElementById("budgetTotalActual").textContent = formatZeroNumber(sumActual);
+      const varCardEl = document.getElementById("budgetTotalVariance");
+      varCardEl.textContent = (totalVariance > 0 ? "+" : "") + formatZeroNumber(totalVariance);
+      varCardEl.className = `text-2xl font-bold tabular-nums mt-1 ${
+        totalVariance < 0 ? "text-rose-600" : "text-emerald-700"
+      }`;
+
+      document.getElementById("footBudgetPlanned").textContent = formatZeroNumber(sumPlanned);
+      document.getElementById("footBudgetActual").textContent = formatZeroNumber(sumActual);
+      const footVarEl = document.getElementById("footBudgetVariance");
+      footVarEl.textContent = (totalVariance > 0 ? "+" : "") + formatZeroNumber(totalVariance);
+      footVarEl.className = `py-3.5 px-4 text-right ${
+        totalVariance < 0 ? "text-rose-700" : "text-emerald-800"
+      }`;
+    }
+
+    function setActiveTab(tabName) {
+      const tabExpenses = document.getElementById("tabExpenses");
+      const tabBudget = document.getElementById("tabBudget");
+      const budgetSection = document.getElementById("budgetViewSection");
+      const expenseSections = document.querySelectorAll(
+        "section[aria-label='Expense Summary'], section[aria-label='Itemized Expense Table'], section[aria-label='Expense Division and Settlement']"
+      );
+
+      if (tabName === "budget") {
+        tabBudget.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 text-white shadow-2xs transition cursor-pointer";
+        tabBudget.setAttribute("aria-selected", "true");
+        tabExpenses.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer";
+        tabExpenses.setAttribute("aria-selected", "false");
+        budgetSection.classList.remove("hidden");
+        expenseSections.forEach((sec) => sec.classList.add("hidden"));
+      } else {
+        tabExpenses.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 text-white shadow-2xs transition cursor-pointer";
+        tabExpenses.setAttribute("aria-selected", "true");
+        tabBudget.className = "px-4 py-2 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer";
+        tabBudget.setAttribute("aria-selected", "false");
+        budgetSection.classList.add("hidden");
+        expenseSections.forEach((sec) => sec.classList.remove("hidden"));
+      }
+    }
+
+    function renderSettlementTable(totals) {
+      const tbody = document.getElementById("settlementBody");
+      tbody.innerHTML = "";
+
+      const people = [
+        { key: "isuru", label: "Isuru (Fixed)" },
+        { key: "nilu",  label: "Nilu (1/3 of rest)" },
+        { key: "tikka", label: "Tikka (1/3 of rest)" },
+        { key: "upul",  label: "Upul (1/3 of rest)" }
+      ];
+
+      people.forEach((person) => {
+        const paid = Number(totals[person.key]) || 0;
+        const share = Number(totals.shares[person.key]) || 0;
+        const diff = paid - share;
+
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-50";
+
+        const tdLabel = document.createElement("td");
+        tdLabel.className = "py-2.5 px-2 font-medium text-slate-800";
+        tdLabel.textContent = person.label;
+        tr.appendChild(tdLabel);
+
+        const tdPaid = document.createElement("td");
+        tdPaid.className = "py-2.5 px-2 text-right text-slate-700";
+        tdPaid.textContent = formatZeroNumber(paid);
+        tr.appendChild(tdPaid);
+
+        const tdShare = document.createElement("td");
+        tdShare.className = "py-2.5 px-2 text-right font-semibold text-slate-800";
+        tdShare.textContent = formatZeroNumber(share);
+        tr.appendChild(tdShare);
+
+        const tdDiff = document.createElement("td");
+        tdDiff.className = `py-2.5 px-2 text-right font-semibold ${
+          diff < -0.005 ? "text-rose-600" : "text-emerald-700"
+        }`;
+        const roundedDiff = Math.round(diff * 100) / 100;
+        tdDiff.textContent = (roundedDiff > 0 ? "+" : "") + formatZeroNumber(roundedDiff);
+        tr.appendChild(tdDiff);
+
+        tbody.appendChild(tr);
+      });
+
+      // Total row for settlement table
+      const totalTr = document.createElement("tr");
+      totalTr.className = "border-t-2 border-slate-200 bg-slate-50 font-bold text-slate-900";
+      const totalShareSum =
+        totals.shares.isuru + totals.shares.nilu + totals.shares.tikka + totals.shares.upul;
+      totalTr.innerHTML = `
+        <td class="py-2.5 px-2">Total</td>
+        <td class="py-2.5 px-2 text-right">${formatZeroNumber(totals.grandTotal)}</td>
+        <td class="py-2.5 px-2 text-right">${formatZeroNumber(totalShareSum)}</td>
+        <td class="py-2.5 px-2 text-right text-slate-600">0</td>
+      `;
+      tbody.appendChild(totalTr);
+
+      document.getElementById("isuruFixedBadge").textContent =
+        `Isuru Share: ${formatZeroNumber(totals.shares.isuru)}`;
+    }
+
+    // =========================================================================
+    // 4. EXCEL (.XLSX) & CSV EXPORT
+    // =========================================================================
+    function buildSheetRows() {
+      const t = computeTotals();
+      const rows = [
+        ["#", "Item", "Nilu", "Tikka", "Upul", "Isuru", "Row Total"]
+      ];
+
+      ITEMS.forEach((row, idx) => {
+        const rowSum =
+          (row.nilu || 0) +
+          (row.tikka || 0) +
+          (row.upul || 0) +
+          (row.isuru || 0);
+        rows.push([
+          idx + 1,
+          row.item || "",
+          row.nilu !== null ? row.nilu : "",
+          row.tikka !== null ? row.tikka : "",
+          row.upul !== null ? row.upul : "",
+          row.isuru !== null ? row.isuru : "",
+          rowSum
+        ]);
+      });
+
+      // Totals row
+      rows.push([
+        "",
+        "TOTAL PAID",
+        t.nilu,
+        t.tikka,
+        t.upul,
+        t.isuru,
+        t.grandTotal
+      ]);
+
+      // Blank separator + Division & Settlement
+      rows.push([]);
+      rows.push(["", "Division & Settlement", "Total Paid", "Share", "Balance (Paid - Share)"]);
+      rows.push(["", "Isuru (Fixed)", t.isuru, t.shares.isuru, t.isuru - t.shares.isuru]);
+      rows.push(["", "Nilu (1/3 of remainder)", t.nilu, t.shares.nilu, t.nilu - t.shares.nilu]);
+      rows.push(["", "Tikka (1/3 of remainder)", t.tikka, t.shares.tikka, t.tikka - t.shares.tikka]);
+      rows.push(["", "Upul (1/3 of remainder)", t.upul, t.shares.upul, t.upul - t.shares.upul]);
+
+      return rows;
+    }
+
+    function exportToExcel() {
+      try {
+        if (typeof XLSX === "undefined") {
+          showStatus("Excel library is still loading or unavailable. Try CSV export instead.", "error");
+          return;
+        }
+
+        const wb = XLSX.utils.book_new();
+
+        // Sheet 1: Expenses & Settlement
+        const mainSheetData = buildSheetRows();
+        const wsMain = XLSX.utils.aoa_to_sheet(mainSheetData);
+
+        wsMain["!cols"] = [
+          { wch: 5 },
+          { wch: 28 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 16 }
+        ];
+
+        XLSX.utils.book_append_sheet(wb, wsMain, "Expenses");
+
+        // Sheet 2: Settlement Summary
+        const t = computeTotals();
+        const summaryData = [
+          ["Person", "Total Paid", "Share", "Balance (Paid - Share)"],
+          ["Isuru", t.isuru, t.shares.isuru, t.isuru - t.shares.isuru],
+          ["Nilu", t.nilu, t.shares.nilu, t.nilu - t.shares.nilu],
+          ["Tikka", t.tikka, t.shares.tikka, t.tikka - t.shares.tikka],
+          ["Upul", t.upul, t.shares.upul, t.upul - t.shares.upul],
+          [],
+          ["Grand Total Paid", t.grandTotal]
+        ];
+        const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
+        wsSummary["!cols"] = [
+          { wch: 22 },
+          { wch: 16 },
+          { wch: 16 },
+          { wch: 22 }
+        ];
+        XLSX.utils.book_append_sheet(wb, wsSummary, "Settlement");
+
+        // Sheet 3: Budget Sheet
+        const budgetRows = [
+          ["#", "Budget Category / Item", "Planned Budget", "Actual Spent", "Variance (Budget - Actual)"]
+        ];
+        const computedBudget = computeBudgetLines();
+        let bPlannedSum = 0;
+        let bActualSum = 0;
+        computedBudget.forEach((line, idx) => {
+          const p = Number(line.planned) || 0;
+          const a = Number(line.actual) || 0;
+          bPlannedSum += p;
+          bActualSum += a;
+          budgetRows.push([idx + 1, line.category || "", p, a, p - a]);
+        });
+        budgetRows.push(["", "TOTAL", bPlannedSum, bActualSum, bPlannedSum - bActualSum]);
+
+        const wsBudget = XLSX.utils.aoa_to_sheet(budgetRows);
+        wsBudget["!cols"] = [
+          { wch: 5 },
+          { wch: 30 },
+          { wch: 16 },
+          { wch: 16 },
+          { wch: 24 }
+        ];
+        XLSX.utils.book_append_sheet(wb, wsBudget, "Budget Sheet");
+
+        XLSX.writeFile(wb, "Trip_Expense_Settlement.xlsx");
+        showStatus("Downloaded Trip_Expense_Settlement.xlsx with Expenses, Settlement, and Budget Sheet tabs.", "success");
+      } catch (err) {
+        console.error("Excel export error:", err);
+        showStatus("Could not generate .xlsx file. Please try exporting as CSV.", "error");
+      }
+    }
+
+    function exportToCsv() {
+      try {
+        const rows = buildSheetRows();
+        const csvContent = rows
+          .map((row) =>
+            row
+              .map((cell) => {
+                const str = cell === null || cell === undefined ? "" : String(cell);
+                if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+                  return `"${str.replace(/"/g, '""')}"`;
+                }
+                return str;
+              })
+              .join(",")
+          )
+          .join("\n");
+
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "Trip_Expense_Settlement.csv");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+
+        showStatus("Downloaded Trip_Expense_Settlement.csv.", "success");
+      } catch (err) {
+        console.error("CSV export error:", err);
+        showStatus("Failed to export CSV.", "error");
+      }
+    }
+
+    // =========================================================================
+    // 5. ADMIN PASSCODE ("1984") & SAVING EDITED PRICES INTO HTML CODE
+    // =========================================================================
+    function generateUpdatedHtmlSource() {
+      const serializedItems = itemsData
+        .map((r) => {
+          const fmtVal = (v) => (v === null || v === undefined ? "null" : String(Number(v)));
+          const safeName = JSON.stringify(String(r.item || ""));
+          return `      { id: ${Number(r.id)}, item: ${safeName}, nilu: ${fmtVal(r.nilu)}, tikka: ${fmtVal(r.tikka)}, upul: ${fmtVal(r.upul)}, isuru: ${fmtVal(r.isuru)} }`;
+        })
+        .join(",\n");
+
+      const arrayBlock = `let itemsData = [\n${serializedItems}\n    ];`;
+      const currentHtml = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+
+      // Replace the current itemsData array literal with the updated prices
+      const updated = currentHtml.replace(
+        /let itemsData = \[[\s\S]*?\n    \];/,
+        arrayBlock
+      );
+
+      return updated;
+    }
+
+    function openCodeDrawerWithUpdatedHtml() {
+      const htmlCode = generateUpdatedHtmlSource();
+      const drawer = document.getElementById("codeExportDrawer");
+      const textarea = document.getElementById("updatedHtmlTextarea");
+      textarea.value = htmlCode;
+      drawer.classList.remove("hidden");
+      return htmlCode;
+    }
+
+    function downloadUpdatedHtmlFile() {
+      try {
+        const htmlCode = openCodeDrawerWithUpdatedHtml();
+        const blob = new Blob([htmlCode], { type: "text/html;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "Trip_Expense___Settlement_Sheet.html");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        showStatus("Saved updated HTML file with your edited prices baked into the code.", "success");
+      } catch (err) {
+        console.error("HTML save error:", err);
+        showStatus("Could not download updated HTML file.", "error");
+      }
+    }
+
+    async function copyUpdatedHtmlCode() {
+      const htmlCode = openCodeDrawerWithUpdatedHtml();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(htmlCode);
+          showStatus("Copied updated HTML code (with edited prices) to clipboard.", "success");
+        } else {
+          const textarea = document.getElementById("updatedHtmlTextarea");
+          textarea.select();
+          document.execCommand("copy");
+          showStatus("Selected updated HTML code in the box below.", "success");
+        }
+      } catch (err) {
+        console.error("Clipboard copy error:", err);
+        showStatus("Updated HTML code is shown in the box below for manual copy.", "warn");
+      }
+    }
+
+    function syncAdminControlsUI() {
+      const authBox = document.getElementById("adminAuthBox");
+      const activeControls = document.getElementById("adminActiveControls");
+      if (isAdminUnlocked) {
+        authBox.classList.add("hidden");
+        activeControls.classList.remove("hidden");
+      } else {
+        activeControls.classList.add("hidden");
+        document.getElementById("codeExportDrawer").classList.add("hidden");
+      }
+    }
+
+    function attemptAdminUnlock() {
+      const input = document.getElementById("adminPasswordInput");
+      const entered = (input.value || "").trim();
+      if (entered === ADMIN_PASSCODE) {
+        isAdminUnlocked = true;
+        input.value = "";
+        syncAdminControlsUI();
+        renderTable();
+        showStatus("Admin unlocked: you can now edit prices and save them into the HTML code.", "warn");
+      } else {
+        input.value = "";
+        showStatus("Incorrect admin password.", "error");
+      }
+    }
+
+    // =========================================================================
+    // 6. EVENT LISTENERS & INITIALIZATION
+    // =========================================================================
+    document.getElementById("btnExportXlsx").addEventListener("click", exportToExcel);
+    document.getElementById("btnExportCsv").addEventListener("click", exportToCsv);
+    document.getElementById("tabExpenses").addEventListener("click", () => setActiveTab("expenses"));
+    document.getElementById("tabBudget").addEventListener("click", () => setActiveTab("budget"));
+    document.getElementById("btnDismissStatus").addEventListener("click", hideStatus);
+
+    document.getElementById("btnAdminToggle").addEventListener("click", () => {
+      if (isAdminUnlocked) {
+        openCodeDrawerWithUpdatedHtml();
+        return;
+      }
+      const authBox = document.getElementById("adminAuthBox");
+      authBox.classList.toggle("hidden");
+      if (!authBox.classList.contains("hidden")) {
+        document.getElementById("adminPasswordInput").focus();
+      }
+    });
+
+    document.getElementById("btnAdminUnlock").addEventListener("click", attemptAdminUnlock);
+
+    document.getElementById("adminPasswordInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        attemptAdminUnlock();
+      }
+    });
+
+    document.getElementById("btnAdminLock").addEventListener("click", () => {
+      isAdminUnlocked = false;
+      syncAdminControlsUI();
+      renderTable();
+      showStatus("Admin locked. Sheet returned to read-only mode.", "success");
+    });
+
+    document.getElementById("btnDownloadUpdatedHtml").addEventListener("click", downloadUpdatedHtmlFile);
+    document.getElementById("btnCopyUpdatedHtml").addEventListener("click", copyUpdatedHtmlCode);
+    document.getElementById("btnCloseCodeDrawer").addEventListener("click", () => {
+      document.getElementById("codeExportDrawer").classList.add("hidden");
+    });
+
+    // Initial render
+    window.addEventListener("DOMContentLoaded", () => {
+      renderTable();
+    });
+  </script>
+
+</body></html>
